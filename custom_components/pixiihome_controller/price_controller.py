@@ -1590,7 +1590,10 @@ class PriceOptimizationController:
                     )
                     and int(action.start.timestamp()) != schedule.start_epoch
                     # Moving an aggregator charge overrides the aggregator too.
-                    and original_price - action.price_sek_per_kwh + 1e-9
+                    and (original_price - action.price_sek_per_kwh)
+                    / (float(self.runtime.operational_settings.get(
+                        "price_round_trip_efficiency_percent"
+                    )) / 100) + 1e-9
                     >= self._override_threshold()
                 ),
                 None,
@@ -1878,7 +1881,7 @@ class PriceOptimizationController:
         return self._with_aps_targets(series, limits, held, eligible, first)
 
     def _override_threshold(self) -> float:
-        """Minimum price difference (kr/kWh) to override the aggregator; 0 = off."""
+        """Minimum net profit (kr/kWh) to override the aggregator; 0 = off."""
         try:
             value = float(self.runtime.operational_settings.get(
                 "price_override_min_price_difference_sek_per_kwh"
@@ -1891,12 +1894,13 @@ class PriceOptimizationController:
         self, series: PriceSeries, limits: dict[str, float],
         held: tuple[ExternalWindow, ...], plan: PricePlan,
     ) -> tuple[tuple[ExternalWindow, ...], PricePlan] | None:
-        """Hold aggregator targets only for a big enough price difference.
+        """Hold aggregator targets only for a big enough net profit.
 
-        With the setting Minimum price difference to override the aggregator
-        above 0, a planned discharge must sell or cover the house at a spot
-        price at least that much above the price of the energy it uses (the
-        refill or charge price, ``spread``). Targets are held only up to the
+        With the setting Minimum net profit to override the aggregator above
+        0, a planned discharge must earn at least that much per delivered kWh,
+        counted like the other minimum net profit settings: what it saves or
+        sells for, minus its energy's price, import cost, losses and cycle
+        cost (``net_profit_sek_per_kwh``). Targets are held only up to the
         end of the last such discharge; later ones keep the aggregator's
         value. ``None``: no discharge reaches the threshold, so nothing is
         overridden for a discharge of our own.
@@ -1908,8 +1912,8 @@ class PriceOptimizationController:
             return held, plan
         for _ in range(2):
             discharges = [a for a in plan.actions if a.direction is PriceDirection.DISCHARGE]
-            best = max(discharges, key=lambda a: a.spread_sek_per_kwh, default=None)
-            qualifying = [a for a in discharges if a.spread_sek_per_kwh + 1e-9 >= threshold]
+            best = max(discharges, key=lambda a: a.net_profit_sek_per_kwh, default=None)
+            qualifying = [a for a in discharges if a.net_profit_sek_per_kwh + 1e-9 >= threshold]
             if not plan.ready or not qualifying:
                 self.override_price_difference = None
                 self.override_note = ""
@@ -1919,14 +1923,14 @@ class PriceOptimizationController:
                 return None
             cut = max(a.end for a in qualifying)
             if not any(w.adjustable and w.start >= cut for w in held):
-                top = max(qualifying, key=lambda a: a.spread_sek_per_kwh)
-                self.override_price_difference = top.spread_sek_per_kwh
+                top = max(qualifying, key=lambda a: a.net_profit_sek_per_kwh)
+                self.override_price_difference = top.net_profit_sek_per_kwh
                 self.override_note = (
-                    f" The price difference is {top.spread_sek_per_kwh:.2f} kr/kWh "
+                    f" The net profit is {top.net_profit_sek_per_kwh:.2f} kr/kWh "
                     f"(discharge {time_span(top.start, top.end)} at "
                     f"{top.price_sek_per_kwh:.2f} kr/kWh, energy at "
                     f"{top.reference_price_sek_per_kwh:.2f} kr/kWh), at least your "
-                    f"Minimum price difference to override the aggregator of "
+                    f"Minimum net profit to override the aggregator of "
                     f"{threshold:.2f} kr/kWh."
                 )
                 self._override_skip_logged = None
@@ -1944,20 +1948,20 @@ class PriceOptimizationController:
         return None
 
     def _log_override_skipped(self, best: PricePlanAction, threshold: float) -> None:
-        key = (round(best.spread_sek_per_kwh, 2), threshold)
+        key = (round(best.net_profit_sek_per_kwh, 2), threshold)
         if self._override_skip_logged == key:
             return
         self._override_skip_logged = key
         log_activity(
             self.runtime, PRICE_STATUS,
-            "Not overriding aggregator Target SOC: price difference "
-            f"{best.spread_sek_per_kwh:.2f} kr/kWh is below "
+            "Not overriding aggregator Target SOC: net profit "
+            f"{best.net_profit_sek_per_kwh:.2f} kr/kWh is below "
             f"{threshold:.2f} kr/kWh",
             "Who: price optimization. Why: the best discharge that needs the "
             f"aggregator's targets changed ({time_span(best.start, best.end)} at "
             f"{best.price_sek_per_kwh:.2f} kr/kWh, energy at "
             f"{best.reference_price_sek_per_kwh:.2f} kr/kWh) does not reach your "
-            "setting Minimum price difference to override the aggregator, so the "
+            "setting Minimum net profit to override the aggregator, so the "
             "aggregator's Target SOC schedules are left as they are (targets lowered "
             "earlier are restored). Your own schedules are planned around them.",
         )
@@ -2119,6 +2123,8 @@ class PriceOptimizationController:
         threshold = self._override_threshold()
         if advantage + 1e-9 < max(_REFILL_MINIMUM_ADVANTAGE_SEK_PER_KWH, threshold):
             if threshold > 0 and advantage >= _REFILL_MINIMUM_ADVANTAGE_SEK_PER_KWH:
+                # Postponing a refill adds no cycle or losses: the price
+                # difference is its whole net profit per kWh.
                 self.override_status = "price_difference_below_threshold"
             return False
         if threshold > 0:
@@ -2126,7 +2132,7 @@ class PriceOptimizationController:
             self.override_price_difference = advantage
             self.override_note = (
                 f" The refill moves to a window {advantage:.2f} kr/kWh cheaper, at least "
-                f"your Minimum price difference to override the aggregator of "
+                f"your Minimum net profit to override the aggregator of "
                 f"{threshold:.2f} kr/kWh."
             )
         return True

@@ -536,7 +536,7 @@
         "name": "Smart solar safety margin"
       },
       "price_override_min_price_difference_sek_per_kwh": {
-        "name": "Minimum price difference to override the aggregator"
+        "name": "Minimum net profit to override the aggregator"
       },
       "price_refill_delay_gain_sek_per_hour": {
         "name": "Minimum saving per hour of postponed aggregator refill"

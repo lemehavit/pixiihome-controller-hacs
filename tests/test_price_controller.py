@@ -2880,11 +2880,12 @@ async def test_transient_refusal_does_not_restore_the_target_in_the_same_pass():
 
 @pytest.mark.parametrize(
     ("threshold", "expected"),
-    [(0.0, [True, True, True]), (2.0, [True, False, False]), (3.5, [False, False, False])],
+    [(0.0, [True, True, True]), (0.8, [True, False, False]), (1.5, [False, False, False])],
 )
-def test_override_needs_the_minimum_price_difference(monkeypatch, threshold, expected):
+def test_override_needs_the_minimum_net_profit(monkeypatch, threshold, expected):
     # 8 Dec: Fredrik wants the aggregator overridden only when the price
-    # difference of the discharge reaches a sum he sets. Targets are held only
+    # profit of the discharge (counted like the other minimum net profit
+    # settings) reaches a sum he sets. Targets are held only
     # up to the end of the last discharge that reaches it.
     import custom_components.pixiihome_controller.price_controller as module
     from custom_components.pixiihome_controller.control.price_optimization import (
@@ -2934,11 +2935,11 @@ def test_override_needs_the_minimum_price_difference(monkeypatch, threshold, exp
     held = controller._with_adjustable_targets(series, {})
 
     assert [w.adjustable for w in held] == expected
-    if threshold == 2.0:
+    if threshold == 0.8:
         assert seen[-1] == [True, False, False]
-        assert controller.override_price_difference == pytest.approx(3.1)
-        assert "3.10 kr/kWh" in controller.override_note
-    if threshold == 3.5:
+        assert controller.override_price_difference == pytest.approx(1.0)
+        assert "1.00 kr/kWh" in controller.override_note
+    if threshold == 1.5:
         assert controller.override_status == "price_difference_below_threshold"
         assert len([m for m in logged if m.startswith("Not overriding")]) == 1
         controller._with_adjustable_targets(series, {})

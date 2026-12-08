@@ -450,7 +450,7 @@
         "name": "Smart solladdning säkerhetsmarginal"
       },
       "price_override_min_price_difference_sek_per_kwh": {
-        "name": "Minsta prisskillnad för att köra över aggregatorn"
+        "name": "Minsta nettovinst för att köra över aggregatorn"
       },
       "price_refill_delay_gain_sek_per_hour": {
         "name": "Minsta besparing per timme som aggregatorns påfyllning skjuts upp"

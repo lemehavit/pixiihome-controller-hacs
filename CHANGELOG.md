@@ -4,20 +4,23 @@
 
 Egen gräns för när prisoptimeringen får köra över aggregatorn.
 
-- Ny inställning *Minsta prisskillnad för att köra över aggregatorn*
+- Ny inställning *Minsta nettovinst för att köra över aggregatorn*
   (kr/kWh, 0 = av, som tidigare). Gäller bara när *Allow changing aggregator
-  schedules* är på. Prisskillnaden är spotpriset när batteriet laddar ur minus
-  priset på energin den använder (laddningen eller påfyllningen). Aggregatorns
-  Target SOC sänks, ersätts eller flyttas bara för urladdningar med minst så
-  stor skillnad, och bara fram till slutet av den sista sådana urladdningen;
-  senare mål får aggregatorns värde (sänkta mål återställs). Samma gräns gäller
-  när aggregatorns påfyllning skjuts upp till ett billigare fönster, när en
-  aggregatorladdning flyttas och efter APS-urladdning.
-- Loggboken visar prisskillnaden och gränsen vid varje ändring av
+  schedules* är på. Nettovinsten räknas som för *Minsta nettovinst för
+  egenförbrukning/export*: vad urladdningen sparar eller säljer för, minus
+  energins pris, nätavgift, förluster och cykelkostnad, per levererad kWh.
+  Aggregatorns Target SOC sänks eller ersätts bara för urladdningar med minst
+  så stor nettovinst, och bara fram till slutet av den sista sådana
+  urladdningen; senare mål får aggregatorns värde (sänkta mål återställs).
+  Samma gräns gäller när aggregatorns påfyllning skjuts upp till ett billigare
+  fönster (prisskillnaden, då ingen extra cykel), när en aggregatorladdning
+  flyttas (prisskillnad delat med verkningsgrad, som förut) och efter
+  APS-urladdning. Bara aggregatorns Target SOC-scheman påverkas.
+- Loggboken visar nettovinsten och gränsen vid varje ändring av
   aggregatorns mål, och en rad (en gång per läge) när skillnaden är för liten.
 - Attributen `override_min_price_difference_sek_per_kwh`,
   `override_price_difference_sek_per_kwh` och `override_status` (`off`,
-  `not_needed`, `allowed`, `price_difference_below_threshold`) på
+  `not_needed`, `allowed`, `price_difference_below_threshold`, dvs. under gränsen) på
   prisoptimeringens status.
 
 ## 0.5.36 — 2026-11-20
