@@ -6,7 +6,9 @@ Rättningar efter granskningen av prisoptimeraren 1–8 december.
 
 - Statusen säger nu vilken extern tjänst som stoppar planen. Under veckan
   stod det *Ett externt schema har okänd effekt på batteriet* 72 % av tiden
-  utan att säga vilket; det var aggregatorns FCR-D Down varje natt och kväll.
+  utan att säga vilket; det var aggregatorns FCR-D Down varje natt och kväll
+  (som sedan 0.5.37 planeras som energineutral). Nu gäller det övriga
+  tjänster med okänd energi, t.ex. FCR-D Up och FCR-N.
   Nytt attribut `external_hold` (tjänst, namn, källa, schema, start, slut, om
   den körs nu) och ny orsak *En extern tjänst har batteriet nu* medan den
   körs. Loggboken får en rad per schema, inte en per planeringsvarv.
@@ -19,6 +21,43 @@ Rättningar efter granskningen av prisoptimeraren 1–8 december.
 - *Battery activity* sparar inte längre listan med de 30 senaste raderna
   (`recent`) i historiken. Den tog cirka 120 MB i databasen per vecka. Listan
   syns fortfarande live, och varje rad finns kvar i loggboken.
+
+## 0.5.37 — 2026-12-08
+
+Egen gräns för när prisoptimeringen får köra över aggregatorn.
+
+- Ny inställning *Minsta nettovinst för att köra över aggregatorn*
+  (kr/kWh, 0 = av, som tidigare). Gäller bara när *Allow changing aggregator
+  schedules* är på. Nettovinsten räknas som för *Minsta nettovinst för
+  egenförbrukning/export*: vad urladdningen sparar eller säljer för, minus
+  energins pris, nätavgift, förluster och cykelkostnad, per levererad kWh.
+  Aggregatorns Target SOC sänks eller ersätts bara för urladdningar med minst
+  så stor nettovinst, och bara fram till slutet av den sista sådana
+  urladdningen; senare mål får aggregatorns värde (sänkta mål återställs).
+  Samma gräns gäller när aggregatorns påfyllning skjuts upp till ett billigare
+  fönster (prisskillnaden, då ingen extra cykel), när en aggregatorladdning
+  flyttas (prisskillnad delat med verkningsgrad, som förut) och efter
+  APS-urladdning.
+- FCR-D Down (tjänst 123) planeras nu som spärrad men energineutral: batteriet
+  lämnar fönstret på samma nivå som det gick in. Tidigare slutade planen vid
+  varje FCR-fönster (00–08 och 15–24 hos Fredrik), så prisoptimeringen såg
+  aldrig förbi 15:00.
+- När gränsen ovan är satt (> 0) får prisoptimeringen också ta aggregatorns
+  FCR-D Down-fönster, men bara för en urladdning i fönstret som själv når
+  gränsen. Gateway kan flytta och korta ett schema men inte dela det, så
+  fönstret kortas i den ände som ger tillbaka mest FCR-tid (det börjar efter
+  planens sista åtgärd i det, eller slutar vid den första). Blir under 15 min
+  kvar raderas det. Resten blir aggregatorns igen; FCR-D Down flyttar nästan
+  ingen energi, så återlämningen ger ingen dyr laddning, och aggregatorns
+  Target SOC efteråt hålls nere till billigaste påfyllning som förut. Ett
+  fönster som redan körs rörs aldrig. Demand Response syns inte i
+  schemalistan i förväg och kan därför inte ersättas.
+- Loggboken visar nettovinsten och gränsen vid varje ändring av
+  aggregatorns mål, och en rad (en gång per läge) när skillnaden är för liten.
+- Attributen `override_min_price_difference_sek_per_kwh`,
+  `override_price_difference_sek_per_kwh` och `override_status` (`off`,
+  `not_needed`, `allowed`, `price_difference_below_threshold`, dvs. under gränsen) på
+  prisoptimeringens status.
 
 ## 0.5.36 — 2026-11-20
 

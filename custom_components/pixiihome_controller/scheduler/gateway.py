@@ -915,6 +915,122 @@ class GatewaySchedulerController:
                 sch_index, identity, before, current, start, end
             )
 
+    async def trim_external_schedule(
+        self,
+        *,
+        sch_index: int,
+        expected_service_type: int,
+        expected_source_id: int,
+        expected_start_epoch: int,
+        expected_duration_seconds: int,
+        new_start_epoch: int,
+        new_duration_seconds: int,
+    ) -> dict[str, Any]:
+        """Shorten one future foreign one-shot schedule, or delete it.
+
+        Used by price optimization to take part of an aggregator FCR-D Down
+        window. The new interval must lie inside the old one; a zero duration
+        deletes the schedule. The exact schedule is re-read first, the write
+        is sent once and verified by readback, and an uncertain result is
+        journaled for recovery and never retried.
+        """
+        values = (sch_index, expected_service_type, expected_source_id,
+                  expected_start_epoch, expected_duration_seconds,
+                  new_start_epoch, new_duration_seconds)
+        if any(type(value) is not int or value < 0 for value in values):
+            raise HomeAssistantError("scheduler_external_trim_identity_invalid")
+        old_end = expected_start_epoch + expected_duration_seconds
+        now = int(time())
+        if expected_duration_seconds <= 0 or expected_start_epoch <= now:
+            raise HomeAssistantError("scheduler_external_target_not_future")
+        delete = new_duration_seconds == 0
+        if not delete and (
+            new_start_epoch < expected_start_epoch
+            or new_start_epoch + new_duration_seconds > old_end
+            or new_start_epoch <= now
+            or (new_start_epoch, new_duration_seconds)
+            == (expected_start_epoch, expected_duration_seconds)
+        ):
+            raise HomeAssistantError("scheduler_external_trim_interval_invalid")
+        async with self._lock:
+            start = max(0, expected_start_epoch - 1)
+            end = old_end + 1
+            before = await self._observe(sch_index, start, end)
+            recurrence = before.get("recurrence")
+            one_shot = (
+                isinstance(recurrence, Mapping) and recurrence.get("type") == "once"
+            ) or before.get("rec_type") == 0
+            if (
+                before.get("source_id") != expected_source_id
+                or before.get("start_time") != expected_start_epoch
+                or before.get("duration") != expected_duration_seconds
+                or before.get("service_type") != expected_service_type
+                or before.get("service_enabled") != 1
+                or not one_shot
+            ):
+                raise HomeAssistantError("scheduler_external_target_changed")
+            identity = JournalTargetIdentity(
+                sch_index=sch_index,
+                service_no=before.get("service_no"),
+                source_id=before.get("source_id"),
+                asset_id=before.get("asset_id"),
+            )
+            if delete:
+                reasons = self._reasons(ControlOperation.DELETE)
+                if reasons:
+                    raise HomeAssistantError(", ".join(reasons))
+                deleted = await self._journaled_external_write(
+                    "automatic_price_external_schedule_delete",
+                    identity,
+                    {"before": before},
+                    lambda: self.client.write_record(sch_index, before, None),
+                )
+                if deleted["status"] != "sent":
+                    return deleted
+                manager = self.runtime.scheduler_manager
+                assert manager is not None
+                entries = await manager.refresh_list(start, end)
+                gone = all(entry.sch_index != sch_index for entry in entries)
+                await self.runtime.transition_control_transaction(
+                    deleted["transaction_id"],
+                    JournalPhase.RECONCILED if gone else JournalPhase.RECOVERY_REQUIRED,
+                    reason="readback_verified" if gone else "readback_mismatch",
+                )
+                return {**deleted, "status": "deleted" if gone else "recovery_required"}
+            reasons = self._reasons(ControlOperation.UPDATE)
+            if reasons:
+                raise HomeAssistantError(", ".join(reasons))
+            changes: dict[str, Any] = {}
+            if new_start_epoch != expected_start_epoch:
+                changes["start_time"] = new_start_epoch
+            if new_duration_seconds != expected_duration_seconds:
+                changes["duration"] = new_duration_seconds
+            validate_changes(changes, before)
+            after = {**before, **changes}
+            result = await self._journaled_external_write(
+                "automatic_price_external_schedule_trim",
+                identity,
+                {"before": before, "after": after},
+                lambda: self.client.write_record(sch_index, before, changes),
+            )
+            if result["status"] != "sent":
+                return result
+            try:
+                verified = await self._observe(sch_index, start, end) == after
+            except Exception:  # noqa: BLE001 - unreadable means unconfirmed
+                verified = False
+            await self.runtime.transition_control_transaction(
+                result["transaction_id"],
+                JournalPhase.RECONCILED if verified else JournalPhase.RECOVERY_REQUIRED,
+                reason="readback_verified" if verified else "readback_mismatch",
+            )
+            return {
+                **result,
+                "status": "trimmed" if verified else "recovery_required",
+                "start_epoch": new_start_epoch,
+                "duration_seconds": new_duration_seconds,
+            }
+
     async def _delete_external_target(
         self,
         sch_index: int,

@@ -2889,15 +2889,18 @@ async def test_transient_refusal_does_not_restore_the_target_in_the_same_pass():
 async def test_status_names_the_external_service_that_ends_planning(
     monkeypatch, offset_hours, reason, running
 ):
-    """1-8 Dec 2026: the aggregator's FCR-D Down held the status 72 % of the week."""
+    """1-8 Dec 2026 the status said only "unknown effect" 72 % of the week.
+
+    0.5.37 plans FCR-D Down as energy neutral; FCR-D Up is still unknown.
+    """
     from dataclasses import replace
 
     import custom_components.pixiihome_controller.price_controller as module
 
     instance, mutations = runtime()
     start = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=offset_hours)
-    fcr = replace(external_schedule(start, duration=9 * 3600), service_type=123)
-    instance.scheduler_manager.normalized_schedules = [fcr]
+    fcr_up = replace(external_schedule(start, duration=9 * 3600), service_type=121)
+    instance.scheduler_manager.normalized_schedules = [fcr_up]
     logged = []
     monkeypatch.setattr(
         module, "log_activity",
@@ -2909,11 +2912,223 @@ async def test_status_names_the_external_service_that_ends_planning(
 
     assert controller.reason == reason
     hold = controller.attributes()["external_hold"]
-    assert hold["service"] == 123
-    assert hold["service_name"] == "Frequency Regulation FCR-D Down"
+    assert hold["service"] == 121
+    assert hold["service_name"] == "Frequency Regulation FCR-D Up"
     assert hold["running"] is running
     assert hold["source_id"] == 7
     assert mutations.created == []
     waits = [message for message, _ in logged if message.startswith("Price optimization waits")]
     assert len(waits) == 1  # logged once per schedule, not every pass
-    assert "FCR-D Down (123)" in waits[0]
+    assert "FCR-D Up (121)" in waits[0]
+
+@pytest.mark.parametrize(
+    ("threshold", "expected"),
+    [(0.0, [True, True, True]), (0.8, [True, False, False]), (1.5, [False, False, False])],
+)
+def test_override_needs_the_minimum_net_profit(monkeypatch, threshold, expected):
+    # 8 Dec: Fredrik wants the aggregator overridden only when the price
+    # profit of the discharge (counted like the other minimum net profit
+    # settings) reaches a sum he sets. Targets are held only
+    # up to the end of the last discharge that reaches it.
+    import custom_components.pixiihome_controller.price_controller as module
+    from custom_components.pixiihome_controller.control.price_optimization import (
+        ExternalWindow,
+        PriceDirection,
+        PriceInterval,
+        PricePlan,
+        PricePlanAction,
+        PriceSeries,
+    )
+
+    logged: list[str] = []
+    monkeypatch.setattr(
+        module, "log_activity", lambda _runtime, _key, message, *_args: logged.append(message)
+    )
+    instance, _ = runtime()
+    instance.operational_settings = instance.operational_settings.set(
+        "price_override_min_price_difference_sek_per_kwh", threshold
+    )
+    controller = PriceOptimizationController(instance)  # type: ignore[arg-type]
+    base = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(hours=3)
+    prices = [7.1, 6.1, 5.5, 4.36, 3.9, 3.58]
+    series = PriceSeries(tuple(
+        PriceInterval(base + timedelta(hours=h), base + timedelta(hours=h + 1), p)
+        for h, p in enumerate(prices)
+    ), "SEK/kWh", "prices", "fingerprint")
+    windows = tuple(
+        ExternalWindow(base + timedelta(hours=h), base + timedelta(hours=h + 1), 100.0)
+        for h in (1, 3, 5)
+    )
+    controller._external_windows = windows
+    controller._external_meta = tuple(  # type: ignore[assignment]
+        (external_schedule(w.start, service_no=300 + i), 90.0) for i, w in enumerate(windows)
+    )
+    discharge = PricePlanAction(
+        base, base + timedelta(minutes=75), PriceDirection.DISCHARGE, 10.0, "demandresponse",
+        {"pacref": -10000.0}, None, 7.1, 4.0, 3.1, 50.0, 10.0, 1.0,
+    )
+    seen: list[list[bool]] = []
+
+    def plan(*_a, windows=(), **_k):
+        seen.append([w.adjustable for w in windows])
+        return PricePlan((discharge,), (), "fp", 50.0, 100.0, 10.0)
+
+    controller._build_plan = plan  # type: ignore[method-assign]
+
+    held = controller._with_adjustable_targets(series, {})
+
+    assert [w.adjustable for w in held] == expected
+    if threshold == 0.8:
+        assert seen[-1] == [True, False, False]
+        assert controller.override_price_difference == pytest.approx(1.0)
+        assert "1.00 kr/kWh" in controller.override_note
+    if threshold == 1.5:
+        assert controller.override_status == "price_difference_below_threshold"
+        assert len([m for m in logged if m.startswith("Not overriding")]) == 1
+        controller._with_adjustable_targets(series, {})
+        # Logged once per situation, not every pass.
+        assert len([m for m in logged if m.startswith("Not overriding")]) == 1
+
+
+def _fcr_setup(monkeypatch, threshold=1.0):
+    import custom_components.pixiihome_controller.price_controller as module
+    from custom_components.pixiihome_controller.control.price_optimization import (
+        ExternalWindow,
+        PriceInterval,
+        PriceSeries,
+    )
+
+    logged: list[str] = []
+    monkeypatch.setattr(
+        module, "log_activity", lambda _runtime, _key, message, *_args: logged.append(message)
+    )
+    instance, _ = runtime()
+    instance.operational_settings = instance.operational_settings.set(
+        "price_override_min_price_difference_sek_per_kwh", threshold
+    )
+    controller = PriceOptimizationController(instance)  # type: ignore[arg-type]
+    base = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(hours=3)
+    series = PriceSeries(tuple(
+        PriceInterval(base + timedelta(hours=h), base + timedelta(hours=h + 1), p)
+        for h, p in enumerate([1.0, 4.0, 5.0, 3.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    ), "SEK/kWh", "prices", "fingerprint")
+    window = ExternalWindow(base, base + timedelta(hours=9), None, neutral=True)
+    controller._external_windows = (window,)
+    controller._external_meta = (  # type: ignore[assignment]
+        (external_schedule(base, duration=9 * 3600), None),
+    )
+    return controller, series, base, logged
+
+
+def _discharge(start, hours, net):
+    from custom_components.pixiihome_controller.control.price_optimization import (
+        PriceDirection,
+        PricePlanAction,
+    )
+    return PricePlanAction(
+        start, start + timedelta(hours=hours), PriceDirection.DISCHARGE, 5.0, "peakshaving",
+        {}, None, 5.0, 2.0, 3.0, 50.0, 5.0, net,
+    )
+
+
+@pytest.mark.parametrize(("net", "held"), [(1.2, True), (0.6, False)])
+def test_fcr_window_is_freed_only_for_a_discharge_reaching_the_limit(monkeypatch, net, held):
+    from custom_components.pixiihome_controller.control.price_optimization import PricePlan
+
+    controller, series, base, _ = _fcr_setup(monkeypatch)
+    discharge = _discharge(base + timedelta(hours=2), 1, net)
+    controller._build_plan = lambda *a, windows=(), **k: PricePlan(  # type: ignore[method-assign]
+        (discharge,) if any(w.adjustable for w in windows) else (), (), "fp", 50.0, 90.0, 5.0,
+    )
+
+    windows = controller._with_adjustable_targets(series, {})
+
+    assert [w.adjustable for w in windows] == [held]
+
+
+def test_fcr_window_is_never_freed_without_a_limit(monkeypatch):
+    controller, series, _, _ = _fcr_setup(monkeypatch, threshold=0.0)
+    seen = []
+    controller._build_plan = lambda *a, windows=(), **k: seen.append(windows)  # type: ignore
+
+    windows = controller._with_adjustable_targets(series, {})
+
+    assert seen == [] and [w.adjustable for w in windows] == [False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("used", "expected"),
+    [
+        # Early use: the aggregator keeps the window from the end of it.
+        ((1, 2), (3, 9)),
+        # Late use: the aggregator keeps the window up to its start.
+        ((6, 1), (0, 6)),
+        # Nearly all of it: deleted.
+        ((0, 8.9), None),
+    ],
+)
+async def test_fcr_window_is_cut_at_the_end_that_gives_back_most(monkeypatch, used, expected):
+    controller, _, base, logged = _fcr_setup(monkeypatch)
+    window = controller._external_windows[0]
+    schedule = controller._external_meta[0][0]
+    calls = []
+
+    async def trim(**kwargs):
+        calls.append(kwargs)
+        return {"status": "deleted" if kwargs["new_duration_seconds"] == 0 else "trimmed"}
+
+    controller.runtime.gateway_scheduler = SimpleNamespace(trim_external_schedule=trim)
+    action = _discharge(base + timedelta(hours=used[0]), used[1], 1.5)
+
+    assert await controller._trim_fcr_window(window, schedule, [action]) == "done"
+
+    sent = calls[0]
+    assert sent["expected_service_type"] == 123 and sent["expected_source_id"] == 7
+    if expected is None:
+        assert sent["new_duration_seconds"] == 0
+        assert logged[-1].startswith("Replaced aggregator FCR-D Down")
+    else:
+        start = base + timedelta(hours=expected[0])
+        assert sent["new_start_epoch"] == int(start.timestamp())
+        assert sent["new_duration_seconds"] == (expected[1] - expected[0]) * 3600
+        assert logged[-1].startswith("Shortened aggregator FCR-D Down")
+
+
+@pytest.mark.asyncio
+async def test_a_used_fcr_window_is_trimmed_by_the_target_pass(monkeypatch):
+    from dataclasses import replace
+
+    from custom_components.pixiihome_controller.control.price_optimization import PricePlan
+
+    controller, _, base, _ = _fcr_setup(monkeypatch)
+    instance = controller.runtime
+    instance.battery = replace(instance.battery, effective_min_soc=10, effective_max_soc=90)
+    calls = []
+
+    async def trim(**kwargs):
+        calls.append(kwargs)
+        return {"status": "trimmed"}
+
+    async def safe():
+        return True
+
+    instance.gateway_scheduler = SimpleNamespace(
+        trim_external_schedule=trim, set_external_target_soc=trim,
+    )
+    controller._mutation_context_safe = safe  # type: ignore[method-assign]
+    held = tuple(replace(w, adjustable=True) for w in controller._external_windows)
+    action = _discharge(base, 1, 1.5)
+    plan = PricePlan((action,), (), "fp", 50.0, 90.0, 5.0)
+
+    failed = await controller._apply_external_targets_once(held, plan, {"min_soc": 10.0})
+
+    assert failed is None
+    assert len(calls) == 1 and calls[0]["new_start_epoch"] == int(
+        (base + timedelta(hours=1)).timestamp()
+    )
+    # An unused FCR window is left alone: nothing to lower.
+    calls.clear()
+    idle = PricePlan((), (), "fp", 50.0, 90.0, 5.0)
+    assert await controller._apply_external_targets_once(held, idle, {"min_soc": 10.0}) is None
+    assert calls == []

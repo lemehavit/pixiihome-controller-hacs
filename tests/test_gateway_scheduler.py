@@ -933,3 +933,74 @@ async def test_an_oversized_scope_refuses_the_change_with_its_own_reason() -> No
         await _set_target(control)
 
     assert client.soc["reference"] == 80
+
+
+async def _trim(control, *, start=None, duration=1800, service_type=123):
+    return await control.trim_external_schedule(
+        sch_index=4435,
+        expected_service_type=service_type,
+        expected_source_id=7,
+        expected_start_epoch=RECORD["start_time"],
+        expected_duration_seconds=RECORD["duration"],
+        new_start_epoch=RECORD["start_time"] + 1800 if start is None else start,
+        new_duration_seconds=duration,
+    )
+
+
+@pytest.mark.asyncio
+async def test_fcr_window_is_shortened_with_journal_and_readback() -> None:
+    runtime, client, control = controller()
+    client.record["service_type"] = 123
+
+    result = await _trim(control)
+
+    assert result["status"] == "trimmed"
+    assert client.record["start_time"] == RECORD["start_time"] + 1800
+    assert client.record["duration"] == 1800
+    assert client.record["source_id"] == 7
+    assert runtime.started is not None
+    assert runtime.started["operation"] == "automatic_price_external_schedule_trim"
+    assert runtime.phases[-1] is JournalPhase.RECONCILED
+
+
+@pytest.mark.asyncio
+async def test_fcr_window_with_nothing_left_is_deleted() -> None:
+    runtime, client, control = controller()
+    client.record["service_type"] = 123
+
+    result = await _trim(control, duration=0)
+
+    assert result["status"] == "deleted"
+    assert not client.present
+    assert runtime.started is not None
+    assert runtime.started["operation"] == "automatic_price_external_schedule_delete"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("start", "duration"),
+    [
+        (RECORD["start_time"] - 60, 1800),  # starts earlier
+        (RECORD["start_time"] + 1800, 3600),  # ends later
+        (RECORD["start_time"], RECORD["duration"]),  # no change
+    ],
+)
+async def test_trim_never_grows_or_moves_a_window(start, duration) -> None:
+    _, client, control = controller()
+    client.record["service_type"] = 123
+
+    with pytest.raises(HomeAssistantError, match="scheduler_external_trim_interval_invalid"):
+        await _trim(control, start=start, duration=duration)
+
+    assert client.calls == []
+
+
+@pytest.mark.asyncio
+async def test_trim_refuses_another_service_without_writing() -> None:
+    _, client, control = controller()  # the record is a Target SOC (107)
+
+    with pytest.raises(HomeAssistantError, match="scheduler_external_target_changed"):
+        await _trim(control)
+
+    assert all(call["Omnibus"]["msg"][2] == 5 for call in client.calls)
+    assert client.record == RECORD

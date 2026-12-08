@@ -137,6 +137,9 @@ SETTING_SPECS: dict[str, SettingSpec] = {
     "price_refill_delay_gain_sek_per_hour": SettingSpec(
         "price_refill_delay_gain_sek_per_hour", 1.0, 0.0, 20.0, 0.1, "SEK/h"
     ),
+    "price_override_min_price_difference_sek_per_kwh": SettingSpec(
+        "price_override_min_price_difference_sek_per_kwh", 0.0, 0.0, 20.0, 0.01, "SEK/kWh"
+    ),
     "price_min_difference_sek_per_kwh": SettingSpec(
         "price_min_difference_sek_per_kwh", 0.5, 0.0, 20.0, 0.01, "SEK/kWh"
     ),

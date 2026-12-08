@@ -914,3 +914,36 @@ def test_cheap_energy_is_never_bought_only_to_end_the_horizon_fuller() -> None:
     result = _plan(_series([0.2, 0.2, 1.0, 1.0]), lambda start, end: (0.0, 0.0),
                    usable_soc_percent=50.0)
     assert result.plan.actions == ()
+
+
+def test_fcr_d_down_window_blocks_but_keeps_energy_and_planning_goes_on() -> None:
+    # 8 Dec: FCR-D Down runs 00-08 and 15-24 every day. Treated as unknown
+    # energy it stopped every plan at 15:00; it moves almost no energy, so it
+    # only blocks the battery and the plan continues after it.
+    series = _series([0.2, 3.0, 3.0, 3.0, 0.2, 3.0])
+    window = ExternalWindow(
+        series.intervals[2].start, series.intervals[3].end, None, neutral=True
+    )
+    assert window.known
+    result = _plan(series, lambda start, end: (1.0, 0.0), external_windows=[window])
+    assert len(result.slots) == 6
+    assert result.slots[2].kind == "external" and result.slots[3].kind == "external"
+    # No reset: the battery leaves the window at the level it entered.
+    assert result.slots[3].usable_soc_percent == pytest.approx(
+        result.slots[1].usable_soc_percent, abs=1
+    )
+    assert not any(
+        a.start < window.end and window.start < a.end for a in result.plan.actions
+    )
+    standard = build_price_plan(
+        series, now=NOW, horizon_hours=48, minimum_lead_minutes=5,
+        usable_soc_percent=10.0, usable_capacity_kwh=10.0, minimum_soc_percent=10.0,
+        maximum_soc_percent=90.0, maximum_charge_kw=5.0, maximum_discharge_kw=5.0,
+        minimum_difference_sek_per_kwh=0.5, export_allowed=False,
+        export_minimum_difference_sek_per_kwh=1.0, round_trip_efficiency_percent=90.0,
+        cycle_cost_sek_per_kwh=0.0, grid_import_cost_sek_per_kwh=0.5,
+        external_windows=(window,),
+    )
+    assert standard.ready
+    assert not any(a.start < window.end and window.start < a.end for a in standard.actions)
+    assert any(a.start >= window.end for a in standard.actions)
