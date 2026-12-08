@@ -149,6 +149,13 @@ class PriceOptimizationController:
         self._low_soc_info_logged = False
         self.external_target_adjust_count = 0
         self.external_target_delete_count = 0
+        # Price difference (kr/kWh) behind the current override of aggregator
+        # targets, and the last one logged as too small to override.
+        self.override_price_difference: float | None = None
+        self.override_note: str = ""
+        # off (no threshold), not_needed, allowed or price_difference_below_threshold.
+        self.override_status = "off"
+        self._override_skip_logged: tuple[float, float] | None = None
         self.busy_until: datetime | None = None
         self._planned_settings: dict[str, Any] | None = None
         self._planned_policy: dict[str, Any] | None = None
@@ -385,6 +392,12 @@ class PriceOptimizationController:
                 settings.get("price_adjust_external_target_soc")
             ),
             "aps_recharge_reason": self.aps_recharge_reason,
+            "override_min_price_difference_sek_per_kwh": self._override_threshold(),
+            "override_status": self.override_status,
+            "override_price_difference_sek_per_kwh": (
+                None if self.override_price_difference is None
+                else round(self.override_price_difference, 3)
+            ),
             "aps_targets_within_lead_time": self.aps_targets_within_lead_time,
             "aps_held_target_count": len(self._aps_held_starts),
             "external_target_adjust_count": self.external_target_adjust_count,
@@ -1576,6 +1589,9 @@ class PriceOptimizationController:
                         )
                     )
                     and int(action.start.timestamp()) != schedule.start_epoch
+                    # Moving an aggregator charge overrides the aggregator too.
+                    and original_price - action.price_sek_per_kwh + 1e-9
+                    >= self._override_threshold()
                 ),
                 None,
             )
@@ -1778,6 +1794,9 @@ class PriceOptimizationController:
         self._aps_held_starts = set()
         self._refill_held_starts = set()
         self.aps_recharge_reason = None
+        self.override_price_difference = None
+        self.override_note = ""
+        self.override_status = "off" if self._override_threshold() <= 0 else "not_needed"
         lead = datetime.now(UTC) + timedelta(minutes=self.config.minimum_lead_minutes)
         self.aps_targets_within_lead_time = sum(
             meta is not None and window.start <= lead
@@ -1852,7 +1871,96 @@ class PriceOptimizationController:
             held = trial
         else:
             held = refill_windows
+        gated = self._gate_override(series, limits, held, first)
+        if gated is None:
+            return self._with_aps_targets(series, limits, self._external_windows, eligible, first)
+        held, first = gated
         return self._with_aps_targets(series, limits, held, eligible, first)
+
+    def _override_threshold(self) -> float:
+        """Minimum price difference (kr/kWh) to override the aggregator; 0 = off."""
+        try:
+            value = float(self.runtime.operational_settings.get(
+                "price_override_min_price_difference_sek_per_kwh"
+            ))
+        except (KeyError, TypeError, ValueError):
+            return 0.0
+        return value if isfinite(value) and value > 0 else 0.0
+
+    def _gate_override(
+        self, series: PriceSeries, limits: dict[str, float],
+        held: tuple[ExternalWindow, ...], plan: PricePlan,
+    ) -> tuple[tuple[ExternalWindow, ...], PricePlan] | None:
+        """Hold aggregator targets only for a big enough price difference.
+
+        With the setting Minimum price difference to override the aggregator
+        above 0, a planned discharge must sell or cover the house at a spot
+        price at least that much above the price of the energy it uses (the
+        refill or charge price, ``spread``). Targets are held only up to the
+        end of the last such discharge; later ones keep the aggregator's
+        value. ``None``: no discharge reaches the threshold, so nothing is
+        overridden for a discharge of our own.
+        """
+        threshold = self._override_threshold()
+        if threshold <= 0:
+            self.override_price_difference = None
+            self.override_note = ""
+            return held, plan
+        for _ in range(2):
+            discharges = [a for a in plan.actions if a.direction is PriceDirection.DISCHARGE]
+            best = max(discharges, key=lambda a: a.spread_sek_per_kwh, default=None)
+            qualifying = [a for a in discharges if a.spread_sek_per_kwh + 1e-9 >= threshold]
+            if not plan.ready or not qualifying:
+                self.override_price_difference = None
+                self.override_note = ""
+                self.override_status = "price_difference_below_threshold"
+                if best is not None:
+                    self._log_override_skipped(best, threshold)
+                return None
+            cut = max(a.end for a in qualifying)
+            if not any(w.adjustable and w.start >= cut for w in held):
+                top = max(qualifying, key=lambda a: a.spread_sek_per_kwh)
+                self.override_price_difference = top.spread_sek_per_kwh
+                self.override_note = (
+                    f" The price difference is {top.spread_sek_per_kwh:.2f} kr/kWh "
+                    f"(discharge {time_span(top.start, top.end)} at "
+                    f"{top.price_sek_per_kwh:.2f} kr/kWh, energy at "
+                    f"{top.reference_price_sek_per_kwh:.2f} kr/kWh), at least your "
+                    f"Minimum price difference to override the aggregator of "
+                    f"{threshold:.2f} kr/kWh."
+                )
+                self._override_skip_logged = None
+                self.override_status = "allowed"
+                return held, plan
+            # Targets after the last big-difference discharge stay untouched;
+            # plan again with them fixed.
+            held = tuple(
+                replace(w, adjustable=w.adjustable and w.start < cut) for w in held
+            )
+            plan = self._build_plan(series, limits, windows=held)
+        self.override_price_difference = None
+        self.override_note = ""
+        self.override_status = "price_difference_below_threshold"
+        return None
+
+    def _log_override_skipped(self, best: PricePlanAction, threshold: float) -> None:
+        key = (round(best.spread_sek_per_kwh, 2), threshold)
+        if self._override_skip_logged == key:
+            return
+        self._override_skip_logged = key
+        log_activity(
+            self.runtime, PRICE_STATUS,
+            "Not overriding aggregator Target SOC: price difference "
+            f"{best.spread_sek_per_kwh:.2f} kr/kWh is below "
+            f"{threshold:.2f} kr/kWh",
+            "Who: price optimization. Why: the best discharge that needs the "
+            f"aggregator's targets changed ({time_span(best.start, best.end)} at "
+            f"{best.price_sek_per_kwh:.2f} kr/kWh, energy at "
+            f"{best.reference_price_sek_per_kwh:.2f} kr/kWh) does not reach your "
+            "setting Minimum price difference to override the aggregator, so the "
+            "aggregator's Target SOC schedules are left as they are (targets lowered "
+            "earlier are restored). Your own schedules are planned around them.",
+        )
 
     def _postponed_refill(
         self, series: PriceSeries, limits: Mapping[str, float], eligible: list[bool],
@@ -2007,10 +2115,21 @@ class PriceOptimizationController:
             return False
         if any(refill.end - refill.start < window.end - window.start for window in earlier):
             return False
-        return (
-            max(price for price in prices if price is not None) - refill_price
-            >= _REFILL_MINIMUM_ADVANTAGE_SEK_PER_KWH
-        )
+        advantage = max(price for price in prices if price is not None) - refill_price
+        threshold = self._override_threshold()
+        if advantage + 1e-9 < max(_REFILL_MINIMUM_ADVANTAGE_SEK_PER_KWH, threshold):
+            if threshold > 0 and advantage >= _REFILL_MINIMUM_ADVANTAGE_SEK_PER_KWH:
+                self.override_status = "price_difference_below_threshold"
+            return False
+        if threshold > 0:
+            self.override_status = "allowed"
+            self.override_price_difference = advantage
+            self.override_note = (
+                f" The refill moves to a window {advantage:.2f} kr/kWh cheaper, at least "
+                f"your Minimum price difference to override the aggregator of "
+                f"{threshold:.2f} kr/kWh."
+            )
+        return True
 
     def _with_aps_targets(
         self, series: PriceSeries, limits: dict[str, float],
@@ -2084,7 +2203,8 @@ class PriceOptimizationController:
                         )
                         or later_price is None
                         or later_target is None or later_target < min(target, maximum)
-                        or price - later_price <= limits["difference"]):
+                        or price - later_price <= limits["difference"]
+                        or price - later_price + 1e-9 < self._override_threshold()):
                     continue
                 hours = (later.end - later.start).total_seconds() / 3600
                 recharge_soc = min(soc, at_start, projected.get(later.start, soc))
@@ -2258,7 +2378,7 @@ class PriceOptimizationController:
                                  "schedules on. Why: an earlier plan lowered this target, but "
                                  "the current plan keeps more energy in the battery, so the "
                                  "target is raised to the planned level, never above the "
-                                 "aggregator's own value.")
+                                 "aggregator's own value." + self.override_note)
                 elif window.adjustable:
                     self._lowered.setdefault(key, reference)
                     self.external_target_adjust_count += 1
@@ -2270,7 +2390,7 @@ class PriceOptimizationController:
                                  "from the grid after verified APS discharge or between a "
                                  "planned discharge and the next "
                                  "planned charge; it is lowered to the planned level, never "
-                                 "below your minimum SOC.")
+                                 "below your minimum SOC." + self.override_note)
                 else:
                     self._lowered.pop(key, None)
                     log_activity(self.runtime, PRICE_STATUS,
@@ -2285,7 +2405,8 @@ class PriceOptimizationController:
                              "Who: price optimization, with Allow changing aggregator "
                              "schedules on. Why: the price plan uses this time itself "
                              "(see the new plan) and earns more than the aggregator's "
-                             "Target SOC, so the aggregator schedule was deleted.")
+                             "Target SOC, so the aggregator schedule was deleted."
+                             + self.override_note)
             elif status == "deleted":
                 self.deleted_external.add((schedule.sch_index, schedule.start_epoch))
                 self._lowered.pop(key, None)

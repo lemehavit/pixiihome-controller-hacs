@@ -2876,3 +2876,71 @@ async def test_transient_refusal_does_not_restore_the_target_in_the_same_pass():
     # The lowering was refused once; the aggregator's 90 % is not sent back
     # in the same pass just because the window is no longer held.
     assert [call["new_reference"] for call in calls if call["new_reference"] >= 90] == []
+
+
+@pytest.mark.parametrize(
+    ("threshold", "expected"),
+    [(0.0, [True, True, True]), (2.0, [True, False, False]), (3.5, [False, False, False])],
+)
+def test_override_needs_the_minimum_price_difference(monkeypatch, threshold, expected):
+    # 8 Dec: Fredrik wants the aggregator overridden only when the price
+    # difference of the discharge reaches a sum he sets. Targets are held only
+    # up to the end of the last discharge that reaches it.
+    import custom_components.pixiihome_controller.price_controller as module
+    from custom_components.pixiihome_controller.control.price_optimization import (
+        ExternalWindow,
+        PriceDirection,
+        PriceInterval,
+        PricePlan,
+        PricePlanAction,
+        PriceSeries,
+    )
+
+    logged: list[str] = []
+    monkeypatch.setattr(
+        module, "log_activity", lambda _runtime, _key, message, *_args: logged.append(message)
+    )
+    instance, _ = runtime()
+    instance.operational_settings = instance.operational_settings.set(
+        "price_override_min_price_difference_sek_per_kwh", threshold
+    )
+    controller = PriceOptimizationController(instance)  # type: ignore[arg-type]
+    base = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(hours=3)
+    prices = [7.1, 6.1, 5.5, 4.36, 3.9, 3.58]
+    series = PriceSeries(tuple(
+        PriceInterval(base + timedelta(hours=h), base + timedelta(hours=h + 1), p)
+        for h, p in enumerate(prices)
+    ), "SEK/kWh", "prices", "fingerprint")
+    windows = tuple(
+        ExternalWindow(base + timedelta(hours=h), base + timedelta(hours=h + 1), 100.0)
+        for h in (1, 3, 5)
+    )
+    controller._external_windows = windows
+    controller._external_meta = tuple(  # type: ignore[assignment]
+        (external_schedule(w.start, service_no=300 + i), 90.0) for i, w in enumerate(windows)
+    )
+    discharge = PricePlanAction(
+        base, base + timedelta(minutes=75), PriceDirection.DISCHARGE, 10.0, "demandresponse",
+        {"pacref": -10000.0}, None, 7.1, 4.0, 3.1, 50.0, 10.0, 1.0,
+    )
+    seen: list[list[bool]] = []
+
+    def plan(*_a, windows=(), **_k):
+        seen.append([w.adjustable for w in windows])
+        return PricePlan((discharge,), (), "fp", 50.0, 100.0, 10.0)
+
+    controller._build_plan = plan  # type: ignore[method-assign]
+
+    held = controller._with_adjustable_targets(series, {})
+
+    assert [w.adjustable for w in held] == expected
+    if threshold == 2.0:
+        assert seen[-1] == [True, False, False]
+        assert controller.override_price_difference == pytest.approx(3.1)
+        assert "3.10 kr/kWh" in controller.override_note
+    if threshold == 3.5:
+        assert controller.override_status == "price_difference_below_threshold"
+        assert len([m for m in logged if m.startswith("Not overriding")]) == 1
+        controller._with_adjustable_targets(series, {})
+        # Logged once per situation, not every pass.
+        assert len([m for m in logged if m.startswith("Not overriding")]) == 1
