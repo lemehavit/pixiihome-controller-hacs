@@ -2876,3 +2876,44 @@ async def test_transient_refusal_does_not_restore_the_target_in_the_same_pass():
     # The lowering was refused once; the aggregator's 90 % is not sent back
     # in the same pass just because the window is no longer held.
     assert [call["new_reference"] for call in calls if call["new_reference"] >= 90] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("offset_hours", "reason", "running"),
+    [
+        (1, "price_external_schedule_energy_unknown", False),
+        (-1, "price_external_service_running", True),
+    ],
+)
+async def test_status_names_the_external_service_that_ends_planning(
+    monkeypatch, offset_hours, reason, running
+):
+    """1-8 Dec 2026: the aggregator's FCR-D Down held the status 72 % of the week."""
+    from dataclasses import replace
+
+    import custom_components.pixiihome_controller.price_controller as module
+
+    instance, mutations = runtime()
+    start = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=offset_hours)
+    fcr = replace(external_schedule(start, duration=9 * 3600), service_type=123)
+    instance.scheduler_manager.normalized_schedules = [fcr]
+    logged = []
+    monkeypatch.setattr(
+        module, "log_activity",
+        lambda _runtime, _key, message, cause=None: logged.append((message, cause)),
+    )
+    controller = PriceOptimizationController(instance)
+    await controller.tick()
+    await controller.tick()
+
+    assert controller.reason == reason
+    hold = controller.attributes()["external_hold"]
+    assert hold["service"] == 123
+    assert hold["service_name"] == "Frequency Regulation FCR-D Down"
+    assert hold["running"] is running
+    assert hold["source_id"] == 7
+    assert mutations.created == []
+    waits = [message for message, _ in logged if message.startswith("Price optimization waits")]
+    assert len(waits) == 1  # logged once per schedule, not every pass
+    assert "FCR-D Down (123)" in waits[0]

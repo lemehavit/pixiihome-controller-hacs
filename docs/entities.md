@@ -58,11 +58,12 @@ some unavailable fields simply mean the firmware does not publish that value.
 | `price_next_charge` — Next price-optimized charge | Timestamp for current/next unexpired charge interval. Read `schedule_status`, power, start/end and local-time attributes. It may be a proposal. |
 | `price_next_discharge` — Next price-optimized discharge | Same for discharge, including export/self-consumption mode. A currently running interval can have a past start timestamp. |
 | `price_scheduled_count` — Created price schedules | Count of unexpired reconciled `scheduled` price intervals; includes `schedules` list. Does not count all proposals or lifetime operations. |
-| `battery_activity` — Battery activity | What the battery does now and who caused it, for example `Discharging – price optimization`. Attributes: running service, cause, SOC, power and the 30 latest entries (`recent`). Every change is written to the logbook; see [activity log](troubleshooting.md#activity-log). |
+| `battery_activity` — Battery activity | What the battery does now and who caused it, for example `Discharging – price optimization`. Attributes: running service, cause, SOC, power and the 30 latest entries (`recent`, shown live but not saved in history). Every change is written to the logbook; see [activity log](troubleshooting.md#activity-log). |
 | `household_load_power` — Household consumption | W, grid − battery + solar. See [energy forecast](energy-forecast.md). |
 | `household_load_forecast` — Consumption forecast next 24 h | kWh; attributes hold the hourly forecast, learned days and forecast error. |
 | `solar_forecast_remaining_today` — Solar forecast remaining today | kWh from the configured solar forecast, corrected by today's production. |
-| `battery_savings_today` — Battery savings today | kr; attributes `yesterday_sek`, `this_month_sek`, `last_30_days_sek` and `daily` (14 days). |
+| `battery_savings_today` — Battery savings today | kr, everything the battery did, the aggregator's charging and discharging included; attributes `yesterday_sek`, `this_week_sek`, `this_month_sek`, `last_30_days_sek`, `daily` (14 days) and the split `by_this_integration` / `by_others` (today, week, month). |
+| `integration_savings_today` — Battery savings by this integration today | kr, counted only while this integration's own schedules or controllers run the battery; same attributes as above plus `by_others_today_sek`. |
 
 Load-balancing numeric readings require appropriate current observer status;
 current measurements can remain visible while direction evidence is missing.

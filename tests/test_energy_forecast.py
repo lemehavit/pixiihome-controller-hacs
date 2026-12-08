@@ -187,3 +187,28 @@ def test_week_savings_start_on_monday() -> None:
     tracker.add(monday, 0.0, -1000.0, 1.0, 0.0, 0.25)
     assert tracker.week_sek(monday) == pytest.approx(0.25)
     assert tracker.month_sek(monday) == pytest.approx(0.75)
+
+
+def test_savings_are_split_by_who_ran_the_battery() -> None:
+    from types import SimpleNamespace
+
+    from custom_components.pixiihome_controller.energy_forecast_service import (
+        EnergyForecastService,
+    )
+
+    service = EnergyForecastService.__new__(EnergyForecastService)
+    owner = ["external"]
+    service.runtime = SimpleNamespace(
+        battery_activity=SimpleNamespace(attribution=lambda: owner[0])
+    )
+    service.savings_by_owner = {"integration": SavingsTracker(), "external": SavingsTracker()}
+    assert service._savings_owner() == "external"
+    owner[0] = "idle"
+    assert service._savings_owner() is None
+    tracker = SavingsTracker()
+    instant = datetime(2026, 12, 4, 9, 0, tzinfo=UTC)
+    tracker.add(instant, 0.0, -2000.0, 2.0, 0.5, 0.25)
+    assert tracker.day_sek("2026-12-04") == pytest.approx(1.25)
+    tracker.roll(instant + timedelta(days=1))
+    assert tracker.day_sek("2026-12-04") == pytest.approx(1.25)
+    assert tracker.day_sek("2026-12-01") == 0.0

@@ -673,6 +673,7 @@ FORECAST_SENSOR_KEYS = (
     "household_load_forecast",
     "solar_forecast_remaining_today",
     "battery_savings_today",
+    "integration_savings_today",
 )
 
 
@@ -681,6 +682,9 @@ class PixiiBatteryActivitySensor(SensorEntity):
 
     _attr_has_entity_name = True
     _attr_translation_key = "battery_activity"
+    # The last 30 log lines change with every entry; recorded they took about
+    # 120 MB of history a week (1-8 Dec 2026). The logbook keeps each entry.
+    _unrecorded_attributes = frozenset({"recent"})
 
     def __init__(self, runtime: RuntimeData) -> None:
         tracker = runtime.battery_activity
@@ -712,6 +716,26 @@ class PixiiBatteryActivitySensor(SensorEntity):
         return self.tracker.attributes()
 
 
+def _savings_attributes(tracker: Any, now: datetime) -> dict[str, Any]:
+    return {
+        "yesterday_sek": (
+            None if tracker.yesterday_sek is None else round(tracker.yesterday_sek, 2)
+        ),
+        "this_week_sek": round(tracker.week_sek(now), 2),
+        "this_month_sek": round(tracker.month_sek(now), 2),
+        "last_30_days_sek": round(sum(value for _, value in tracker.history[-30:]), 2),
+        "daily": [[day, round(value, 2)] for day, value in tracker.history[-14:]],
+    }
+
+
+def _savings_summary(tracker: Any, now: datetime) -> dict[str, float]:
+    return {
+        "today_sek": round(tracker.today_sek, 2),
+        "this_week_sek": round(tracker.week_sek(now), 2),
+        "this_month_sek": round(tracker.month_sek(now), 2),
+    }
+
+
 class PixiiEnergyForecastSensor(SensorEntity):
     """Household load and solar forecasts, and measured battery savings."""
 
@@ -733,7 +757,7 @@ class PixiiEnergyForecastSensor(SensorEntity):
             self._attr_native_unit_of_measurement = UnitOfPower.WATT
             self._attr_device_class = SensorDeviceClass.POWER
             self._attr_state_class = SensorStateClass.MEASUREMENT
-        elif key == "battery_savings_today":
+        elif key in ("battery_savings_today", "integration_savings_today"):
             self._attr_native_unit_of_measurement = "SEK"
             self._attr_device_class = SensorDeviceClass.MONETARY
             self._attr_suggested_display_precision = 2
@@ -767,6 +791,9 @@ class PixiiEnergyForecastSensor(SensorEntity):
             return None if value is None else round(value, 2)
         if self.key == "battery_savings_today":
             return round(service.savings.today_sek, 2) if service.savings.day else None
+        if self.key == "integration_savings_today":
+            own = service.savings_by_owner["integration"]
+            return round(own.today_sek, 2) if own.day else None
         return None
 
     @property
@@ -779,17 +806,23 @@ class PixiiEnergyForecastSensor(SensorEntity):
         if self.key == "battery_savings_today":
             now = datetime.now(UTC)
             return {
-                "yesterday_sek": (
-                    None if service.savings.yesterday_sek is None
-                    else round(service.savings.yesterday_sek, 2)
+                **_savings_attributes(service.savings, now),
+                "by_this_integration": _savings_summary(
+                    service.savings_by_owner["integration"], now
                 ),
-                "this_week_sek": round(service.savings.week_sek(now), 2),
-                "this_month_sek": round(service.savings.month_sek(now), 2),
-                "last_30_days_sek": round(
-                    sum(value for _, value in service.savings.history[-30:]), 2
-                ),
-                "daily": [[day, round(value, 2)] for day, value in service.savings.history[-14:]],
+                "by_others": _savings_summary(service.savings_by_owner["external"], now),
                 "method": "grid cost without battery minus measured grid cost, "
                           "at the price entity plus variable import cost",
+            }
+        if self.key == "integration_savings_today":
+            now = datetime.now(UTC)
+            return {
+                **_savings_attributes(service.savings_by_owner["integration"], now),
+                "by_others_today_sek": round(
+                    service.savings_by_owner["external"].today_sek, 2
+                ),
+                "method": "grid cost without battery minus measured grid cost, counted "
+                          "only while this integration's own schedules or controllers "
+                          "run the battery (not the aggregator or the Gateway's own control)",
             }
         return {"status": service.status, "reason": service.reason}

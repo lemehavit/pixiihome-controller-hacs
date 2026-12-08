@@ -252,3 +252,29 @@ def test_opposite_direction_during_our_own_schedule_is_not_called_ours() -> None
     clock[0] += timedelta(minutes=3)
     tracker.sample()
     assert tracker.state() == "Charging – price optimization"
+
+
+def test_attribution_separates_our_schedules_from_the_aggregator() -> None:
+    fcr = _schedule(NOW - timedelta(minutes=5), 540, 123, "aggregator")
+    runtime = _runtime((fcr,))
+    clock = [NOW]
+    tracker = _tracker(runtime, clock)
+    tracker.sample()
+    assert tracker.attribution() == "idle"
+    runtime.telemetry.service = 123
+    clock[0] += timedelta(seconds=15)
+    tracker.sample()
+    assert tracker.attribution() == "external"
+    runtime.solar_charging_controller = SimpleNamespace(
+        owns_live_lease=lambda: True, potential_surplus_w=2000.0
+    )
+    runtime.telemetry.service = 105
+    clock[0] += timedelta(seconds=15)
+    tracker.sample()
+    assert tracker.attribution() == "integration"
+
+
+def test_recent_log_lines_are_not_recorded_in_history() -> None:
+    from custom_components.pixiihome_controller.sensor import PixiiBatteryActivitySensor
+
+    assert "recent" in PixiiBatteryActivitySensor._unrecorded_attributes

@@ -50,6 +50,8 @@ class Cause:
     source: str
     detail: str
     window: str | None = None
+    # True when this integration's own controller or schedule runs the service.
+    own: bool = False
 
     def text(self) -> str:
         parts = [self.source]
@@ -253,6 +255,21 @@ class BatteryActivityTracker:
         text = f"{direction} – {source}"
         return text[:255]
 
+    def attribution(self) -> str:
+        """Whose doing the battery's current power is, for the savings split.
+
+        ``integration`` when one of this integration's own controllers or
+        schedules runs, ``external`` when any other service runs (aggregator,
+        Gateway native APS, unknown command), ``idle`` when no service runs or
+        the service is not known yet.
+        """
+        if self.service in (None, 0):
+            return "idle"
+        cause = self.cause
+        if cause is not None and cause.own:
+            return "integration"
+        return "external"
+
     def attributes(self) -> dict[str, Any]:
         return {
             "service": self.service,
@@ -279,15 +296,16 @@ class BatteryActivityTracker:
             detail = "storing solar surplus"
             if isinstance(surplus, int | float) and isfinite(surplus):
                 detail += f" of about {surplus / 1000:.1f} kW"
-            return Cause("solar charging", detail)
+            return Cause("solar charging", detail, own=True)
         aps = getattr(runtime, "adaptive_peak_shaving_controller", None)
         if service == 105 and aps is not None and _owns(aps):
-            return Cause("adaptive peak shaving", "keeping grid power inside the set limits")
+            return Cause("adaptive peak shaving", "keeping grid power inside the set limits",
+                         own=True)
         balancer = getattr(runtime, "meter_limit_load_balancer", None)
         if service in (119, 120, 129) and balancer is not None and getattr(
             balancer, "status", None
         ) == "active":
-            return Cause("load balancing", "limiting phase current")
+            return Cause("load balancing", "limiting phase current", own=True)
         own = self._own_record(service, now)
         if own is not None:
             return own
@@ -344,7 +362,7 @@ class BatteryActivityTracker:
             detail = ""
             if record.owner == "automatic_price_optimization":
                 detail = self._price_detail(now)
-            return Cause(owner, detail, span(start, end))
+            return Cause(owner, detail, span(start, end), own=True)
         return None
 
     def _against_own_schedule(self, record: Any) -> tuple[str, str] | None:
