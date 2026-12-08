@@ -2921,15 +2921,12 @@ async def test_status_names_the_external_service_that_ends_planning(
     assert len(waits) == 1  # logged once per schedule, not every pass
     assert "FCR-D Up (121)" in waits[0]
 
-@pytest.mark.parametrize(
-    ("threshold", "expected"),
-    [(0.0, [True, True, True]), (0.8, [True, False, False]), (1.5, [False, False, False])],
-)
-def test_override_needs_the_minimum_net_profit(monkeypatch, threshold, expected):
-    # 8 Dec: Fredrik wants the aggregator overridden only when the price
-    # profit of the discharge (counted like the other minimum net profit
-    # settings) reaches a sum he sets. Targets are held only
-    # up to the end of the last discharge that reaches it.
+@pytest.mark.parametrize("threshold", [0.0, 0.8, 3.0])
+def test_override_limit_never_restricts_target_soc_changes(monkeypatch, threshold):
+    # 8 Dec: with the limit at 3.00 kr/kWh, 0.5.37 restored Target SOC 14-15
+    # and stopped replacing targets ("net 1.31 < 3.00"). Fredrik: the limit
+    # only gives price optimization top priority (FCR-D); Target SOC windows
+    # are changed as before by the switch and the usual minimum net profit.
     import custom_components.pixiihome_controller.price_controller as module
     from custom_components.pixiihome_controller.control.price_optimization import (
         ExternalWindow,
@@ -2967,27 +2964,14 @@ def test_override_needs_the_minimum_net_profit(monkeypatch, threshold, expected)
         base, base + timedelta(minutes=75), PriceDirection.DISCHARGE, 10.0, "demandresponse",
         {"pacref": -10000.0}, None, 7.1, 4.0, 3.1, 50.0, 10.0, 1.0,
     )
-    seen: list[list[bool]] = []
-
-    def plan(*_a, windows=(), **_k):
-        seen.append([w.adjustable for w in windows])
-        return PricePlan((discharge,), (), "fp", 50.0, 100.0, 10.0)
-
-    controller._build_plan = plan  # type: ignore[method-assign]
+    controller._build_plan = lambda *a, **k: PricePlan(  # type: ignore[method-assign]
+        (discharge,), (), "fp", 50.0, 100.0, 10.0,
+    )
 
     held = controller._with_adjustable_targets(series, {})
 
-    assert [w.adjustable for w in held] == expected
-    if threshold == 0.8:
-        assert seen[-1] == [True, False, False]
-        assert controller.override_price_difference == pytest.approx(1.0)
-        assert "1.00 kr/kWh" in controller.override_note
-    if threshold == 1.5:
-        assert controller.override_status == "price_difference_below_threshold"
-        assert len([m for m in logged if m.startswith("Not overriding")]) == 1
-        controller._with_adjustable_targets(series, {})
-        # Logged once per situation, not every pass.
-        assert len([m for m in logged if m.startswith("Not overriding")]) == 1
+    assert [w.adjustable for w in held] == [True, True, True]
+    assert not any(m.startswith("Not taking") for m in logged)
 
 
 def _fcr_setup(monkeypatch, threshold=1.0):
@@ -3132,3 +3116,10 @@ async def test_a_used_fcr_window_is_trimmed_by_the_target_pass(monkeypatch):
     idle = PricePlan((), (), "fp", 50.0, 90.0, 5.0)
     assert await controller._apply_external_targets_once(held, idle, {"min_soc": 10.0}) is None
     assert calls == []
+
+
+def test_waiting_for_idle_is_not_shown_as_a_failed_write():
+    from custom_components.pixiihome_controller.reasons import reason_text
+
+    assert reason_text("price_create_waits_for_idle").startswith("Nytt schema skrivs")
+    assert "kunde inte" in reason_text("price_create_refused")
