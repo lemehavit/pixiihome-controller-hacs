@@ -1662,12 +1662,6 @@ class PriceOptimizationController:
                         )
                     )
                     and int(action.start.timestamp()) != schedule.start_epoch
-                    # Moving an aggregator charge overrides the aggregator too.
-                    and (original_price - action.price_sek_per_kwh)
-                    / (float(self.runtime.operational_settings.get(
-                        "price_round_trip_efficiency_percent"
-                    )) / 100) + 1e-9
-                    >= self._override_threshold()
                 ),
                 None,
             )
@@ -1967,10 +1961,7 @@ class PriceOptimizationController:
             held = trial
         else:
             held = refill_windows
-        gated = self._gate_override(series, limits, held, first)
-        if gated is None:
-            return self._with_aps_targets(series, limits, self._external_windows, eligible, first)
-        held, first = gated
+        held, first = self._gate_override(series, limits, held, first)
         return self._with_aps_targets(series, limits, held, eligible, first)
 
     def _override_threshold(self) -> float:
@@ -1986,66 +1977,66 @@ class PriceOptimizationController:
     def _gate_override(
         self, series: PriceSeries, limits: dict[str, float],
         held: tuple[ExternalWindow, ...], plan: PricePlan,
-    ) -> tuple[tuple[ExternalWindow, ...], PricePlan] | None:
-        """Hold aggregator targets only for a big enough net profit.
+    ) -> tuple[tuple[ExternalWindow, ...], PricePlan]:
+        """Give price optimization top priority only above your limit.
 
-        With the setting Minimum net profit to override the aggregator above
-        0, a planned discharge must earn at least that much per delivered kWh,
-        counted like the other minimum net profit settings: what it saves or
-        sells for, minus its energy's price, import cost, losses and cycle
-        cost (``net_profit_sek_per_kwh``). Targets are held only up to the
-        end of the last such discharge; later ones keep the aggregator's
-        value, and an FCR-D Down window only for such a discharge inside it.
-        ``None``: no discharge reaches the threshold, so nothing is
-        overridden for a discharge of our own.
+        Aggregator Target SOC windows are lowered and replaced as before, by
+        Allow changing aggregator schedules and the usual minimum net profit;
+        this limit does not touch them. It only adds the aggregator's other
+        services (FCR-D Down): such a window is given to the plan only for a
+        discharge inside it whose net profit per delivered kWh, counted like
+        the other minimum net profit settings, reaches the setting Minimum
+        net profit to override the aggregator. Other FCR-D windows are
+        planned around again.
         """
         threshold = self._override_threshold()
-        if threshold <= 0:
-            self.override_price_difference = None
-            self.override_note = ""
+        candidates = [w for w in held if w.adjustable and w.neutral]
+        if not candidates:
             return held, plan
         for _ in range(2):
             discharges = [a for a in plan.actions if a.direction is PriceDirection.DISCHARGE]
-            best = max(discharges, key=lambda a: a.net_profit_sek_per_kwh, default=None)
-            qualifying = [a for a in discharges if a.net_profit_sek_per_kwh + 1e-9 >= threshold]
-            if not plan.ready or not qualifying:
-                self.override_price_difference = None
-                self.override_note = ""
-                self.override_status = "price_difference_below_threshold"
-                if best is not None:
-                    self._log_override_skipped(best, threshold)
-                return None
-            cut = max(a.end for a in qualifying)
+            qualifying = [
+                a for a in discharges
+                if plan.ready and threshold > 0
+                and a.net_profit_sek_per_kwh + 1e-9 >= threshold
+            ]
 
             def keep(w: ExternalWindow) -> bool:
-                # An FCR-D Down window is only given up for a discharge
-                # inside it that reaches the limit itself.
-                if w.neutral:
-                    return any(a.start < w.end and w.start < a.end for a in qualifying)
-                return w.start < cut
+                if not (w.adjustable and w.neutral):
+                    return True
+                return any(a.start < w.end and w.start < a.end for a in qualifying)
 
-            if all(keep(w) for w in held if w.adjustable):
-                top = max(qualifying, key=lambda a: a.net_profit_sek_per_kwh)
-                self.override_price_difference = top.net_profit_sek_per_kwh
-                self.override_note = (
-                    f" The net profit is {top.net_profit_sek_per_kwh:.2f} kr/kWh "
-                    f"(discharge {time_span(top.start, top.end)} at "
-                    f"{top.price_sek_per_kwh:.2f} kr/kWh, energy at "
-                    f"{top.reference_price_sek_per_kwh:.2f} kr/kWh), at least your "
-                    f"Minimum net profit to override the aggregator of "
-                    f"{threshold:.2f} kr/kWh."
-                )
-                self._override_skip_logged = None
-                self.override_status = "allowed"
+            if all(keep(w) for w in held):
+                if qualifying:
+                    top = max(qualifying, key=lambda a: a.net_profit_sek_per_kwh)
+                    self.override_price_difference = top.net_profit_sek_per_kwh
+                    self.override_note = (
+                        f" The net profit is {top.net_profit_sek_per_kwh:.2f} kr/kWh "
+                        f"(discharge {time_span(top.start, top.end)} at "
+                        f"{top.price_sek_per_kwh:.2f} kr/kWh, energy at "
+                        f"{top.reference_price_sek_per_kwh:.2f} kr/kWh), at least your "
+                        f"Minimum net profit to override the aggregator of "
+                        f"{threshold:.2f} kr/kWh."
+                    )
+                    self._override_skip_logged = None
+                    self.override_status = "allowed"
                 return held, plan
-            # Targets after the last big-difference discharge stay untouched;
-            # plan again with them fixed.
-            held = tuple(replace(w, adjustable=w.adjustable and keep(w)) for w in held)
+            inside = [
+                a for a in discharges
+                if any(a.start < w.end and w.start < a.end for w in candidates)
+            ]
+            best = max(inside, key=lambda a: a.net_profit_sek_per_kwh, default=None)
+            if best is not None and not qualifying:
+                self.override_status = "price_difference_below_threshold"
+                self._log_override_skipped(best, threshold)
+            # Plan again with those FCR-D windows fixed.
+            held = tuple(replace(w, adjustable=keep(w)) for w in held)
+            candidates = [w for w in held if w.adjustable and w.neutral]
             plan = self._build_plan(series, limits, windows=held)
-        self.override_price_difference = None
-        self.override_note = ""
-        self.override_status = "price_difference_below_threshold"
-        return None
+            if not candidates:
+                return held, plan
+        held = tuple(replace(w, adjustable=w.adjustable and not w.neutral) for w in held)
+        return held, self._build_plan(series, limits, windows=held)
 
     def _log_override_skipped(self, best: PricePlanAction, threshold: float) -> None:
         key = (round(best.net_profit_sek_per_kwh, 2), threshold)
@@ -2054,16 +2045,16 @@ class PriceOptimizationController:
         self._override_skip_logged = key
         log_activity(
             self.runtime, PRICE_STATUS,
-            "Not overriding aggregator Target SOC: net profit "
+            "Not taking aggregator FCR-D Down: net profit "
             f"{best.net_profit_sek_per_kwh:.2f} kr/kWh is below "
             f"{threshold:.2f} kr/kWh",
-            "Who: price optimization. Why: the best discharge that needs the "
-            f"aggregator's targets changed ({time_span(best.start, best.end)} at "
+            "Who: price optimization. Why: the best discharge inside an aggregator "
+            f"FCR-D Down window ({time_span(best.start, best.end)} at "
             f"{best.price_sek_per_kwh:.2f} kr/kWh, energy at "
             f"{best.reference_price_sek_per_kwh:.2f} kr/kWh) does not reach your "
-            "setting Minimum net profit to override the aggregator, so the "
-            "aggregator's Target SOC schedules are left as they are (targets lowered "
-            "earlier are restored). Your own schedules are planned around them.",
+            "setting Minimum net profit to override the aggregator, so the FCR-D "
+            "window stays the aggregator's and the plan is made around it. Target "
+            "SOC windows are handled as usual and are not affected by this limit.",
         )
 
     def _postponed_refill(
@@ -2219,23 +2210,10 @@ class PriceOptimizationController:
             return False
         if any(refill.end - refill.start < window.end - window.start for window in earlier):
             return False
-        advantage = max(price for price in prices if price is not None) - refill_price
-        threshold = self._override_threshold()
-        if advantage + 1e-9 < max(_REFILL_MINIMUM_ADVANTAGE_SEK_PER_KWH, threshold):
-            if threshold > 0 and advantage >= _REFILL_MINIMUM_ADVANTAGE_SEK_PER_KWH:
-                # Postponing a refill adds no cycle or losses: the price
-                # difference is its whole net profit per kWh.
-                self.override_status = "price_difference_below_threshold"
-            return False
-        if threshold > 0:
-            self.override_status = "allowed"
-            self.override_price_difference = advantage
-            self.override_note = (
-                f" The refill moves to a window {advantage:.2f} kr/kWh cheaper, at least "
-                f"your Minimum net profit to override the aggregator of "
-                f"{threshold:.2f} kr/kWh."
-            )
-        return True
+        return (
+            max(price for price in prices if price is not None) - refill_price
+            >= _REFILL_MINIMUM_ADVANTAGE_SEK_PER_KWH
+        )
 
     def _with_aps_targets(
         self, series: PriceSeries, limits: dict[str, float],
@@ -2309,8 +2287,7 @@ class PriceOptimizationController:
                         )
                         or later_price is None
                         or later_target is None or later_target < min(target, maximum)
-                        or price - later_price <= limits["difference"]
-                        or price - later_price + 1e-9 < self._override_threshold()):
+                        or price - later_price <= limits["difference"]):
                     continue
                 hours = (later.end - later.start).total_seconds() / 3600
                 recharge_soc = min(soc, at_start, projected.get(later.start, soc))
@@ -2503,7 +2480,7 @@ class PriceOptimizationController:
                                  "schedules on. Why: an earlier plan lowered this target, but "
                                  "the current plan keeps more energy in the battery, so the "
                                  "target is raised to the planned level, never above the "
-                                 "aggregator's own value." + self.override_note)
+                                 "aggregator's own value.")
                 elif window.adjustable:
                     self._lowered.setdefault(key, reference)
                     self.external_target_adjust_count += 1
@@ -2515,7 +2492,7 @@ class PriceOptimizationController:
                                  "from the grid after verified APS discharge or between a "
                                  "planned discharge and the next "
                                  "planned charge; it is lowered to the planned level, never "
-                                 "below your minimum SOC." + self.override_note)
+                                 "below your minimum SOC.")
                 else:
                     self._lowered.pop(key, None)
                     log_activity(self.runtime, PRICE_STATUS,
@@ -2530,8 +2507,7 @@ class PriceOptimizationController:
                              "Who: price optimization, with Allow changing aggregator "
                              "schedules on. Why: the price plan uses this time itself "
                              "(see the new plan) and earns more than the aggregator's "
-                             "Target SOC, so the aggregator schedule was deleted."
-                             + self.override_note)
+                             "Target SOC, so the aggregator schedule was deleted.")
             elif status == "deleted":
                 self.deleted_external.add((schedule.sch_index, schedule.start_epoch))
                 self._lowered.pop(key, None)

@@ -75,6 +75,10 @@ def reason_text(reason: str | None) -> str:
     """Swedish text for a reason code; unknown codes are shown as-is."""
     if not reason:
         return ""
+    if reason in REASON_TEXT:
+        # 8 Dec 2026: "price_create_waits_for_idle" (normal waiting) was shown
+        # as "could not be created or removed" by the prefix rule below.
+        return REASON_TEXT[reason]
     if reason.startswith(("price_create_", "price_delete_")):
         return f"Ett schema kunde inte skapas eller tas bort ({reason})"
     return REASON_TEXT.get(reason, reason)

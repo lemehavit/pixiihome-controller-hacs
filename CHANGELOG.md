@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.39 — 2026-12-08
+
+- *Minsta nettovinst för att köra över aggregatorn* begränsar inte längre
+  aggregatorns Target SOC. Target SOC sänks och ersätts som före 0.5.37, av
+  *Allow changing aggregator schedules* och de vanliga minsta nettovinsterna.
+  Gränsen ger bara prisoptimeringen högsta prioritet: när en urladdning i ett
+  FCR-D Down-fönster når den får fönstret tas (kortas eller raderas). Med 3,00
+  kr/kWh återställde 0.5.37 Target SOC 14–15 och slutade ersätta mål.
+- Väntan på att aggregatorns tjänst ska bli klar visas inte längre som att ett
+  schema inte kunde skapas.
+
 ## 0.5.38 — 2026-12-08
 
 Rättningar efter granskningen av prisoptimeraren 1–8 december.
