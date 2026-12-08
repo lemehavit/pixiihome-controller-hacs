@@ -293,7 +293,8 @@ def build_whole_day_plan(
     # reset[k] = (target index, refill price) applied at the start of slot k.
     resets: dict[int, tuple[int, float]] = {}
     for window in windows:
-        if window.adjustable:
+        if window.adjustable or window.neutral:
+            # A neutral window (FCR-D Down) only blocks the battery.
             continue
         assert window.target_usable_soc_percent is not None
         k = next((i for i, item in enumerate(candidates) if item.start >= window.end), count)

@@ -104,7 +104,9 @@ class ExternalWindow:
 
     ``target_usable_soc_percent`` is the usable SOC the external Target SOC
     service is expected to leave behind. ``None`` means the energy after the
-    window is unknown, so planning ends at its start.
+    window is unknown, so planning ends at its start, unless the window is
+    ``neutral``: a service such as FCR-D Down that blocks the battery but moves
+    almost no energy, so the battery leaves it at the level it entered.
     """
 
     start: datetime
@@ -114,6 +116,7 @@ class ExternalWindow:
     # it holds the battery instead of refilling it: energy passes through. When
     # the plan uses its time, the window is deleted instead.
     adjustable: bool = False
+    neutral: bool = False
 
     def __post_init__(self) -> None:
         if self.start.tzinfo is None or self.end.tzinfo is None or self.end <= self.start:
@@ -126,7 +129,7 @@ class ExternalWindow:
 
     @property
     def known(self) -> bool:
-        return self.target_usable_soc_percent is not None
+        return self.neutral or self.target_usable_soc_percent is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -342,8 +345,10 @@ def build_price_plan(
         window for window in windows
         if (window.known or window.adjustable) and window.start < end_limit
     ]
-    resets = [window for window in windows if not window.adjustable]
+    resets = [window for window in windows if not window.adjustable and not window.neutral]
     held = [window for window in windows if window.adjustable]
+    # A neutral window blocks the battery but leaves its energy as it is.
+    neutral = [window for window in windows if not window.adjustable and window.neutral]
     candidates = tuple(
         item for item in series.intervals if item.start >= start_limit and item.end <= end_limit
     )
@@ -372,7 +377,7 @@ def build_price_plan(
     # An adjustable window is lowered to the planned level or, when the plan
     # uses its time, deleted; either way its time is the plan's.
     blocked = [
-        any(window.start < item.end and item.start < window.end for window in resets)
+        any(window.start < item.end and item.start < window.end for window in (*resets, *neutral))
         for item in candidates
     ]
     # A partial forecast cannot safely price the separate energy buckets.
@@ -648,7 +653,7 @@ def build_price_plan(
         },
         "external_windows": [
             [window.start.isoformat(), window.end.isoformat(),
-             window.target_usable_soc_percent, window.adjustable]
+             window.target_usable_soc_percent, window.adjustable, window.neutral]
             for window in windows
         ],
     }

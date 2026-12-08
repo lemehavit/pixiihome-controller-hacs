@@ -54,7 +54,11 @@ _SERVICE_TYPE = {
     "peakshaving": 104,
     "adaptivepeakshaving": 105,
     "targetsoc": 107,
+    "fcrd_down": 123,
 }
+# Gateway list entries shorter than this are not worth keeping: a trimmed
+# aggregator window this short is deleted instead.
+_MIN_TRIMMED_WINDOW = timedelta(minutes=15)
 # Time a pass needs after one of our schedules ends before the next write is
 # sent, on top of the lead time; a later action closer than this is chained.
 _CHAIN_MARGIN_MINUTES = 5
@@ -1671,8 +1675,11 @@ class PriceOptimizationController:
         """Describe every protected foreign schedule for the planner.
 
         A Target SOC window carries its expected resulting usable SOC, read from
-        the Gateway; any other service, or an unreadable target, has unknown
-        resulting energy and ends planning at its start.
+        the Gateway. FCR-D Down blocks the battery but moves almost no energy
+        (about 0.2-0.4 kWh a day at Fredrik's), so it is planned as neutral:
+        the battery leaves it at the level it entered. Any other service, or
+        an unreadable target, has unknown resulting energy and ends planning
+        at its start.
         """
         owned = self._price_records()
         ownership = self.runtime.scheduler_ownership
@@ -1760,14 +1767,22 @@ class PriceOptimizationController:
                         100.0,
                         max(0.0, (reference - battery.effective_min_soc) * 100 / span),
                     )
+            neutral = schedule.service_type == _SERVICE_TYPE["fcrd_down"]
             windows.append(ExternalWindow(
                 datetime.fromtimestamp(schedule.start_epoch, UTC),
                 datetime.fromtimestamp(schedule.end_epoch, UTC),
                 target,
+                neutral=neutral,
             ))
+            # Only the aggregator's own one-shot FCR-D Down may be replaced.
+            replaceable_fcr = (
+                neutral
+                and self.config.managed_source_id is not None
+                and schedule.source_id == self.config.managed_source_id
+            )
             meta.append(
                 (schedule, reference)
-                if schedule.service_type == _SERVICE_TYPE["targetsoc"]
+                if (schedule.service_type == _SERVICE_TYPE["targetsoc"] or replaceable_fcr)
                 and schedule.recurrence.recurring is False
                 and not any(_record_has_schedule_shape(r, schedule) for r in own_other)
                 else None
@@ -1802,7 +1817,7 @@ class PriceOptimizationController:
         self.override_status = "off" if self._override_threshold() <= 0 else "not_needed"
         lead = datetime.now(UTC) + timedelta(minutes=self.config.minimum_lead_minutes)
         self.aps_targets_within_lead_time = sum(
-            meta is not None and window.start <= lead
+            meta is not None and meta[1] is not None and window.start <= lead
             for window, meta in zip(self._external_windows, self._external_meta, strict=True)
         )
         eligible = [
@@ -1810,11 +1825,19 @@ class PriceOptimizationController:
             and _target_key(meta[0]) not in self._refused_targets
             for window, meta in zip(self._external_windows, self._external_meta, strict=True)
         ]
+        # FCR-D Down is the aggregator's paid reserve: it is only replaced
+        # when you have set a minimum net profit to override the aggregator.
+        fcr = [
+            meta is not None and window.neutral and window.start > lead
+            and self._override_threshold() > 0
+            and _target_key(meta[0]) not in self._refused_targets
+            for window, meta in zip(self._external_windows, self._external_meta, strict=True)
+        ]
         trial = tuple(
-            replace(window, adjustable=flag)
-            for window, flag in zip(self._external_windows, eligible, strict=True)
+            replace(window, adjustable=flag or free)
+            for window, flag, free in zip(self._external_windows, eligible, fcr, strict=True)
         )
-        if not any(eligible):
+        if not any(eligible) and not any(fcr):
             self.aps_recharge_reason = "target_active_or_within_lead_time"
             return self._external_windows
         first = self._build_plan(series, limits, windows=trial)
@@ -1826,7 +1849,8 @@ class PriceOptimizationController:
             # battery), a discharge is valued at the horizon's mean price and
             # rarely meets the minimum. Try once more with the battery refilled
             # by the cheapest aggregator window instead, holding those before it.
-            known = [w for w in self._external_windows if w.known]
+            # Only Target SOC windows refill; FCR-D Down moves no energy.
+            known = [w for w in self._external_windows if w.known and not w.neutral]
             first_eligible = next(
                 (w.start for w, flag in zip(self._external_windows, eligible, strict=True)
                  if flag),
@@ -1902,7 +1926,8 @@ class PriceOptimizationController:
         sells for, minus its energy's price, import cost, losses and cycle
         cost (``net_profit_sek_per_kwh``). Targets are held only up to the
         end of the last such discharge; later ones keep the aggregator's
-        value. ``None``: no discharge reaches the threshold, so nothing is
+        value, and an FCR-D Down window only for such a discharge inside it.
+        ``None``: no discharge reaches the threshold, so nothing is
         overridden for a discharge of our own.
         """
         threshold = self._override_threshold()
@@ -1922,7 +1947,15 @@ class PriceOptimizationController:
                     self._log_override_skipped(best, threshold)
                 return None
             cut = max(a.end for a in qualifying)
-            if not any(w.adjustable and w.start >= cut for w in held):
+
+            def keep(w: ExternalWindow) -> bool:
+                # An FCR-D Down window is only given up for a discharge
+                # inside it that reaches the limit itself.
+                if w.neutral:
+                    return any(a.start < w.end and w.start < a.end for a in qualifying)
+                return w.start < cut
+
+            if all(keep(w) for w in held if w.adjustable):
                 top = max(qualifying, key=lambda a: a.net_profit_sek_per_kwh)
                 self.override_price_difference = top.net_profit_sek_per_kwh
                 self.override_note = (
@@ -1938,9 +1971,7 @@ class PriceOptimizationController:
                 return held, plan
             # Targets after the last big-difference discharge stay untouched;
             # plan again with them fixed.
-            held = tuple(
-                replace(w, adjustable=w.adjustable and w.start < cut) for w in held
-            )
+            held = tuple(replace(w, adjustable=w.adjustable and keep(w)) for w in held)
             plan = self._build_plan(series, limits, windows=held)
         self.override_price_difference = None
         self.override_note = ""
@@ -2287,6 +2318,25 @@ class PriceOptimizationController:
             if meta is None or window.start <= lead:
                 continue
             schedule, reference = meta[0], meta[1]
+            if window.neutral:
+                if not window.adjustable or window.start >= replace_until:
+                    continue
+                used = [a for a in plan.actions
+                        if a.start < window.end and window.start < a.end]
+                if not used:
+                    # Energy-neutral: nothing to lower when the plan does not
+                    # use its time; the aggregator keeps it.
+                    continue
+                if writes >= 1 or not await self._mutation_context_safe():
+                    return failed_from or window.start
+                writes += 1
+                outcome = await self._trim_fcr_window(window, schedule, used)
+                if outcome != "done":
+                    failed_from = window.start if failed_from is None else failed_from
+                    if outcome == "recovery_required":
+                        self._publish("blocked", "price_external_target_recovery_required")
+                        return failed_from
+                continue
             if reference is None:
                 continue
             key = _target_key(schedule)
@@ -2455,6 +2505,93 @@ class PriceOptimizationController:
                     self._publish("blocked", "price_external_target_recovery_required")
                     return failed_from
         return failed_from
+
+    async def _trim_fcr_window(
+        self, window: ExternalWindow, schedule: Any, used: list[PricePlanAction],
+    ) -> str:
+        """Give the plan the part of an aggregator FCR-D Down window it uses.
+
+        The Gateway can move and resize a schedule but not split it, so the
+        window is cut at whichever end loses the least FCR-D time: it starts
+        after the plan's last action in it, or ends at its first. The rest
+        stays the aggregator's; FCR-D Down moves almost no energy, so handing
+        it back causes no refill. Nothing left worth keeping: deleted.
+        Returns ``done``, ``refused`` or ``recovery_required``.
+        """
+        gateway = self.runtime.gateway_scheduler
+        trim: Any = getattr(gateway, "trim_external_schedule", None)
+        key = _target_key(schedule)
+        first = max(window.start, min(a.start for a in used))
+        last = min(window.end, max(a.end for a in used))
+        front_loss = last - window.start
+        tail_loss = window.end - first
+        if front_loss <= tail_loss:
+            new_start, new_end, lost = last, window.end, (window.start, last)
+        else:
+            new_start, new_end, lost = window.start, first, (first, window.end)
+        if new_end - new_start < _MIN_TRIMMED_WINDOW:
+            new_start = new_end = window.start
+            lost = (window.start, window.end)
+        when = time_span(window.start, window.end)
+        if not callable(trim):
+            result: dict[str, Any] = {"status": "refused", "reason": "trim unavailable"}
+        else:
+            try:
+                send_trim: Any = trim
+                result = await send_trim(
+                    sch_index=schedule.sch_index,
+                    expected_service_type=_SERVICE_TYPE["fcrd_down"],
+                    expected_source_id=schedule.source_id,
+                    expected_start_epoch=schedule.start_epoch,
+                    expected_duration_seconds=schedule.duration_seconds,
+                    new_start_epoch=int(new_start.timestamp()),
+                    new_duration_seconds=int((new_end - new_start).total_seconds()),
+                )
+            except Exception as error:  # noqa: BLE001 - refused before send; plan around it
+                result = {"status": "refused", "reason": str(error) or type(error).__name__}
+        status = result.get("status")
+        actions = ", ".join(time_span(a.start, a.end) for a in used[:4])
+        why = (
+            "Who: price optimization, with Allow changing aggregator schedules on "
+            "and a Minimum net profit to override the aggregator set. Why: the price "
+            f"plan uses {actions} inside the aggregator's FCR-D Down window and earns "
+            "at least your limit." + self.override_note + " The Gateway cannot split "
+            "a schedule, so the end that gives back the most FCR-D time was kept. "
+            "FCR-D Down moves almost no energy, so handing the rest back to the "
+            "aggregator causes no expensive refill; later aggregator Target SOC "
+            "refills are planned as usual."
+        )
+        if status == "trimmed":
+            self.external_target_adjust_count += 1
+            log_activity(self.runtime, PRICE_STATUS,
+                         f"Shortened aggregator FCR-D Down {when} to "
+                         f"{time_span(new_start, new_end)}; the price plan uses "
+                         f"{time_span(*lost)}", why)
+            return "done"
+        if status == "deleted":
+            self.deleted_external.add((schedule.sch_index, schedule.start_epoch))
+            self.external_target_delete_count += 1
+            log_activity(self.runtime, PRICE_STATUS,
+                         f"Replaced aggregator FCR-D Down {when} with the price plan",
+                         why + " Less than 15 minutes would have been left, so the "
+                         "schedule was deleted.")
+            return "done"
+        if status == "refused":
+            reason = str(result.get("reason"))
+            self._refused_targets[key] = reason
+            if not _lasting_refusal(reason):
+                self._transient_refusals.add(key)
+            log_activity(self.runtime, PRICE_STATUS,
+                         f"Could not shorten aggregator FCR-D Down {when} ({reason}); "
+                         "it is kept and the plan is made around it",
+                         "Who: price optimization. Why: the change was refused before "
+                         "anything was sent, so the aggregator keeps the window.")
+            return "refused"
+        log_activity(self.runtime, PRICE_STATUS,
+                     f"Changing aggregator FCR-D Down {when} needs a check ({status})",
+                     "Who: price optimization. Why: the Gateway did not confirm the "
+                     "change; nothing is sent again until it has been read back.")
+        return "recovery_required" if status == "recovery_required" else "refused"
 
     def _log_create_wait(self, action: PricePlanAction) -> None:
         """Say once per busy period that a new schedule waits for idle."""

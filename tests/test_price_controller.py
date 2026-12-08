@@ -2945,3 +2945,147 @@ def test_override_needs_the_minimum_net_profit(monkeypatch, threshold, expected)
         controller._with_adjustable_targets(series, {})
         # Logged once per situation, not every pass.
         assert len([m for m in logged if m.startswith("Not overriding")]) == 1
+
+
+def _fcr_setup(monkeypatch, threshold=1.0):
+    import custom_components.pixiihome_controller.price_controller as module
+    from custom_components.pixiihome_controller.control.price_optimization import (
+        ExternalWindow,
+        PriceInterval,
+        PriceSeries,
+    )
+
+    logged: list[str] = []
+    monkeypatch.setattr(
+        module, "log_activity", lambda _runtime, _key, message, *_args: logged.append(message)
+    )
+    instance, _ = runtime()
+    instance.operational_settings = instance.operational_settings.set(
+        "price_override_min_price_difference_sek_per_kwh", threshold
+    )
+    controller = PriceOptimizationController(instance)  # type: ignore[arg-type]
+    base = datetime.now(UTC).replace(minute=0, second=0, microsecond=0) + timedelta(hours=3)
+    series = PriceSeries(tuple(
+        PriceInterval(base + timedelta(hours=h), base + timedelta(hours=h + 1), p)
+        for h, p in enumerate([1.0, 4.0, 5.0, 3.0, 2.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+    ), "SEK/kWh", "prices", "fingerprint")
+    window = ExternalWindow(base, base + timedelta(hours=9), None, neutral=True)
+    controller._external_windows = (window,)
+    controller._external_meta = (  # type: ignore[assignment]
+        (external_schedule(base, duration=9 * 3600), None),
+    )
+    return controller, series, base, logged
+
+
+def _discharge(start, hours, net):
+    from custom_components.pixiihome_controller.control.price_optimization import (
+        PriceDirection,
+        PricePlanAction,
+    )
+    return PricePlanAction(
+        start, start + timedelta(hours=hours), PriceDirection.DISCHARGE, 5.0, "peakshaving",
+        {}, None, 5.0, 2.0, 3.0, 50.0, 5.0, net,
+    )
+
+
+@pytest.mark.parametrize(("net", "held"), [(1.2, True), (0.6, False)])
+def test_fcr_window_is_freed_only_for_a_discharge_reaching_the_limit(monkeypatch, net, held):
+    from custom_components.pixiihome_controller.control.price_optimization import PricePlan
+
+    controller, series, base, _ = _fcr_setup(monkeypatch)
+    discharge = _discharge(base + timedelta(hours=2), 1, net)
+    controller._build_plan = lambda *a, windows=(), **k: PricePlan(  # type: ignore[method-assign]
+        (discharge,) if any(w.adjustable for w in windows) else (), (), "fp", 50.0, 90.0, 5.0,
+    )
+
+    windows = controller._with_adjustable_targets(series, {})
+
+    assert [w.adjustable for w in windows] == [held]
+
+
+def test_fcr_window_is_never_freed_without_a_limit(monkeypatch):
+    controller, series, _, _ = _fcr_setup(monkeypatch, threshold=0.0)
+    seen = []
+    controller._build_plan = lambda *a, windows=(), **k: seen.append(windows)  # type: ignore
+
+    windows = controller._with_adjustable_targets(series, {})
+
+    assert seen == [] and [w.adjustable for w in windows] == [False]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("used", "expected"),
+    [
+        # Early use: the aggregator keeps the window from the end of it.
+        ((1, 2), (3, 9)),
+        # Late use: the aggregator keeps the window up to its start.
+        ((6, 1), (0, 6)),
+        # Nearly all of it: deleted.
+        ((0, 8.9), None),
+    ],
+)
+async def test_fcr_window_is_cut_at_the_end_that_gives_back_most(monkeypatch, used, expected):
+    controller, _, base, logged = _fcr_setup(monkeypatch)
+    window = controller._external_windows[0]
+    schedule = controller._external_meta[0][0]
+    calls = []
+
+    async def trim(**kwargs):
+        calls.append(kwargs)
+        return {"status": "deleted" if kwargs["new_duration_seconds"] == 0 else "trimmed"}
+
+    controller.runtime.gateway_scheduler = SimpleNamespace(trim_external_schedule=trim)
+    action = _discharge(base + timedelta(hours=used[0]), used[1], 1.5)
+
+    assert await controller._trim_fcr_window(window, schedule, [action]) == "done"
+
+    sent = calls[0]
+    assert sent["expected_service_type"] == 123 and sent["expected_source_id"] == 7
+    if expected is None:
+        assert sent["new_duration_seconds"] == 0
+        assert logged[-1].startswith("Replaced aggregator FCR-D Down")
+    else:
+        start = base + timedelta(hours=expected[0])
+        assert sent["new_start_epoch"] == int(start.timestamp())
+        assert sent["new_duration_seconds"] == (expected[1] - expected[0]) * 3600
+        assert logged[-1].startswith("Shortened aggregator FCR-D Down")
+
+
+@pytest.mark.asyncio
+async def test_a_used_fcr_window_is_trimmed_by_the_target_pass(monkeypatch):
+    from dataclasses import replace
+
+    from custom_components.pixiihome_controller.control.price_optimization import PricePlan
+
+    controller, _, base, _ = _fcr_setup(monkeypatch)
+    instance = controller.runtime
+    instance.battery = replace(instance.battery, effective_min_soc=10, effective_max_soc=90)
+    calls = []
+
+    async def trim(**kwargs):
+        calls.append(kwargs)
+        return {"status": "trimmed"}
+
+    async def safe():
+        return True
+
+    instance.gateway_scheduler = SimpleNamespace(
+        trim_external_schedule=trim, set_external_target_soc=trim,
+    )
+    controller._mutation_context_safe = safe  # type: ignore[method-assign]
+    held = tuple(replace(w, adjustable=True) for w in controller._external_windows)
+    action = _discharge(base, 1, 1.5)
+    plan = PricePlan((action,), (), "fp", 50.0, 90.0, 5.0)
+
+    failed = await controller._apply_external_targets_once(held, plan, {"min_soc": 10.0})
+
+    assert failed is None
+    assert len(calls) == 1 and calls[0]["new_start_epoch"] == int(
+        (base + timedelta(hours=1)).timestamp()
+    )
+    # An unused FCR window is left alone: nothing to lower.
+    calls.clear()
+    idle = PricePlan((), (), "fp", 50.0, 90.0, 5.0)
+    assert await controller._apply_external_targets_once(held, idle, {"min_soc": 10.0}) is None
+    assert calls == []
