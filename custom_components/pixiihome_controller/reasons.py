@@ -27,7 +27,14 @@ REASON_TEXT: dict[str, str] = {
     "price_scheduler_mutation_unavailable": "Gateway-anslutning för scheman saknas",
     "price_schedule_identity_ambiguous": "Ett schema går inte att identifiera säkert",
     "price_recurring_schedule_scope_unknown": "Ett återkommande schema finns; planering stoppad",
-    "price_external_schedule_energy_unknown": "Ett externt schema har okänd effekt på batteriet",
+    "price_external_schedule_energy_unknown": (
+        "Ett externt schema längre fram har okänd effekt på batteriet; planen slutar där "
+        "(se external_hold)"
+    ),
+    "price_external_service_running": (
+        "En extern tjänst, t.ex. aggregatorns, har batteriet nu; planeringen fortsätter "
+        "när den är klar (se external_hold)"
+    ),
     "price_external_target_recovery_required": "Ändring av aggregatorschema behöver kontrolleras",
     "price_mutation_context_changed": "Inställningar eller priser ändrades; planerar om",
     "price_action_lead_time_elapsed": "Planerat intervall hann börja; planerar om",

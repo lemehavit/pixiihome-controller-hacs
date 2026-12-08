@@ -97,6 +97,9 @@ def _number(value: object) -> float | None:
     return number if isfinite(number) else None
 
 
+SAVINGS_OWNERS = ("integration", "external")
+
+
 class EnergyForecastService:
     """Sample once a minute; expose load, solar and savings to planners and sensors."""
 
@@ -106,6 +109,10 @@ class EnergyForecastService:
         self.model = LoadModel()
         self.correction = SolarCorrection()
         self.savings = SavingsTracker()
+        # The same savings split by whose doing the battery power was: this
+        # integration's own controllers and schedules, or anything else
+        # (aggregator, Gateway native control). Idle time goes in neither.
+        self.savings_by_owner = {owner: SavingsTracker() for owner in SAVINGS_OWNERS}
         self.status = "starting"
         self.reason: str | None = None
         self.load_w: float | None = None
@@ -191,6 +198,11 @@ class EnergyForecastService:
             self.bootstrap_hours = int(stored.get("bootstrap_hours", 0) or 0)
             self.bootstrap_signature = signature
         self.savings = SavingsTracker.from_dict(stored.get("savings"))
+        by_owner = stored.get("savings_by_owner")
+        by_owner = by_owner if isinstance(by_owner, Mapping) else {}
+        self.savings_by_owner = {
+            owner: SavingsTracker.from_dict(by_owner.get(owner)) for owner in SAVINGS_OWNERS
+        }
         daily = stored.get("daily")
         if isinstance(daily, Mapping):
             self.daily = {
@@ -208,6 +220,9 @@ class EnergyForecastService:
             "model": self.model.as_dict(),
             "bootstrap_hours": self.bootstrap_hours,
             "savings": self.savings.as_dict(),
+            "savings_by_owner": {
+                owner: tracker.as_dict() for owner, tracker in self.savings_by_owner.items()
+            },
             "daily": self.daily,
             "errors": self.errors,
         }
@@ -334,20 +349,44 @@ class EnergyForecastService:
             self._accumulate(now)
         price = self.price_at(now)
         if price is not None and hours > 0:
-            finished = self.savings.add(
-                now, meter_w, battery_w, price,
-                float(self.runtime.operational_settings.get("price_grid_import_cost_sek_per_kwh")),
-                hours,
+            import_cost = float(
+                self.runtime.operational_settings.get("price_grid_import_cost_sek_per_kwh")
             )
+            finished = self.savings.add(now, meter_w, battery_w, price, import_cost, hours)
+            owner = self._savings_owner()
+            for name, tracker in self.savings_by_owner.items():
+                if name == owner:
+                    tracker.add(now, meter_w, battery_w, price, import_cost, hours)
+                else:
+                    tracker.roll(now)
             if finished is not None:
-                log_activity(self.runtime, "battery_savings_today",
-                             f"Battery saved {finished[1]:.2f} kr on {finished[0]}")
+                own = self.savings_by_owner["integration"].day_sek(finished[0])
+                other = self.savings_by_owner["external"].day_sek(finished[0])
+                log_activity(
+                    self.runtime, "battery_savings_today",
+                    f"Battery saved {finished[1]:.2f} kr on {finished[0]}: "
+                    f"{own:.2f} kr by this integration, {other:.2f} kr by others",
+                    "Who: measured by this integration. Why: grid cost without the "
+                    "battery minus measured grid cost, split by who ran the battery "
+                    "(this integration's schedules and controllers, or the aggregator "
+                    "and the Gateway's own control).",
+                )
         else:
             self.savings.roll(now)
+            for tracker in self.savings_by_owner.values():
+                tracker.roll(now)
         self.status = "learning" if self.model.learned_days() < 7 else "ready"
         self.reason = None if self.has_solar_forecast() or not config.solar_forecast_entity_ids \
             else "solar_forecast_unavailable"
         self._notify()
+
+    def _savings_owner(self) -> str | None:
+        tracker = getattr(self.runtime, "battery_activity", None)
+        attribution = getattr(tracker, "attribution", None)
+        if attribution is None:
+            return None
+        owner = attribution()
+        return owner if owner in SAVINGS_OWNERS else None
 
     def _accumulate(self, now: datetime) -> None:
         quarter = now.replace(minute=now.minute - now.minute % 15, second=0, microsecond=0)

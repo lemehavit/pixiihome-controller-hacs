@@ -69,6 +69,12 @@ class SavingsTracker:
     def yesterday_sek(self) -> float | None:
         return self.history[-1][1] if self.history else None
 
+    def day_sek(self, day: str) -> float:
+        """Savings of one finished or current local day (0 when not recorded)."""
+        if day == self.day:
+            return self.today_sek
+        return next((value for item, value in self.history if item == day), 0.0)
+
     def week_sek(self, instant: datetime) -> float:
         """Monday to today, local time."""
         local = instant.astimezone(STOCKHOLM).date()

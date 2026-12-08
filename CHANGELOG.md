@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.5.38 — 2026-12-08
+
+Rättningar efter granskningen av prisoptimeraren 1–8 december.
+
+- Statusen säger nu vilken extern tjänst som stoppar planen. Under veckan
+  stod det *Ett externt schema har okänd effekt på batteriet* 72 % av tiden
+  utan att säga vilket; det var aggregatorns FCR-D Down varje natt och kväll
+  (som sedan 0.5.37 planeras som energineutral). Nu gäller det övriga
+  tjänster med okänd energi, t.ex. FCR-D Up och FCR-N.
+  Nytt attribut `external_hold` (tjänst, namn, källa, schema, start, slut, om
+  den körs nu) och ny orsak *En extern tjänst har batteriet nu* medan den
+  körs. Loggboken får en rad per schema, inte en per planeringsvarv.
+- Ny sensor *Integrationens besparing idag*: besparingen räknas bara medan
+  integrationens egna scheman och styrningar kör batteriet. *Batteriets
+  besparing idag* räknar som förut allt batteriet gör, även aggregatorns
+  laddning (därför har den varit negativ varje dag i december), och har nu
+  uppdelningen `by_this_integration` och `by_others`. Dagsraden i loggboken
+  visar båda delarna.
+- *Battery activity* sparar inte längre listan med de 30 senaste raderna
+  (`recent`) i historiken. Den tog cirka 120 MB i databasen per vecka. Listan
+  syns fortfarande live, och varje rad finns kvar i loggboken.
+
 ## 0.5.37 — 2026-12-08
 
 Egen gräns för när prisoptimeringen får köra över aggregatorn.

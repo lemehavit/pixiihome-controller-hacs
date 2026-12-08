@@ -64,6 +64,9 @@ _MIN_TRIMMED_WINDOW = timedelta(minutes=15)
 _CHAIN_MARGIN_MINUTES = 5
 # Wait before the read-only check of a removal the Gateway did not confirm.
 _POST_CHECK_DELAY_SECONDS = 20
+_EXTERNAL_HOLD_REASONS = frozenset({
+    "price_external_schedule_energy_unknown", "price_external_service_running",
+})
 # Aggregator windows are replaced for a cycle whose first discharge starts
 # within this many hours; until then they are only lowered.
 _REPLACE_AHEAD_HOURS = 4
@@ -190,6 +193,10 @@ class PriceOptimizationController:
         self._binding_ids: frozenset[int] = frozenset()
         # Binding schedules already logged as kept (logged once per id).
         self._kept_logged: set[int] = set()
+        # The foreign schedule whose unknown energy ends planning, as shown
+        # in the status attribute ``external_hold`` (logged once per schedule).
+        self.external_hold: dict[str, Any] | None = None
+        self._external_hold_logged: tuple[int, int, int] | None = None
 
     @property
     def config(self) -> PriceOptimizationConfig:
@@ -211,6 +218,64 @@ class PriceOptimizationController:
         self._track_problem(status, reason)
         for listener in tuple(self._listeners):
             listener()
+
+    def _hold_by_external_schedule(self) -> None:
+        """Say which foreign schedule ends planning, when, and for how long.
+
+        1-8 Dec 2026 the status read "an external schedule has unknown effect"
+        72 % of the time without saying which; it was the aggregator's
+        FCR-D Down every night and evening.
+        """
+        unknown = min(
+            (window for window in self._external_windows if not window.known),
+            key=lambda window: window.start, default=None,
+        )
+        schedule = None if unknown is None else next(
+            (
+                item for item in self._inventory()
+                if item.enabled
+                and int(unknown.start.timestamp()) == item.start_epoch
+                and int(unknown.end.timestamp()) == item.end_epoch
+            ),
+            None,
+        )
+        if unknown is None or schedule is None:
+            self.external_hold = None
+            self._publish("waiting_for_priority", "price_external_schedule_energy_unknown")
+            return
+        now = datetime.now(UTC)
+        service = schedule.service_type
+        label = service_type_label(service)
+        running = unknown.start <= now
+        self.external_hold = {
+            "service": service,
+            "service_name": label,
+            "source_id": schedule.source_id,
+            "schedule": schedule.sch_index,
+            "start": unknown.start.isoformat(),
+            "end": unknown.end.isoformat(),
+            "running": running,
+            "plans_from": unknown.end.isoformat() if running else None,
+        }
+        key = (schedule.sch_index, schedule.start_epoch, schedule.end_epoch)
+        if key != self._external_hold_logged:
+            self._external_hold_logged = key
+            when = time_span(unknown.start, unknown.end)
+            log_activity(
+                self.runtime, PRICE_STATUS,
+                f"Price optimization waits: {label} ({service}) {when} "
+                + ("runs now" if running else "comes next"),
+                f"Who: an external schedule (Gateway #{schedule.sch_index}). Why: "
+                f"this integration cannot tell how {label} changes the battery's "
+                "energy and never changes it, so "
+                + ("nothing is planned until it has ended." if running else
+                   "the price plan ends at its start."),
+            )
+        self._publish(
+            "waiting_for_priority",
+            "price_external_service_running" if running
+            else "price_external_schedule_energy_unknown",
+        )
 
     def _track_problem(self, status: str, reason: str | None) -> None:
         """Notify once when planning has been blocked longer than the set limit."""
@@ -325,6 +390,9 @@ class PriceOptimizationController:
             "reason_text": reason_text(self.reason) if self.reason else None,
             "blocked_details": self.blocked_details if self.status == "blocked" else [],
             "blocked_since": self.problem_since.isoformat() if self.problem_since else None,
+            "external_hold": (
+                self.external_hold if self.reason in _EXTERNAL_HOLD_REASONS else None
+            ),
             "planner_engine": self.planner_engine,
             "uses_energy_forecast": getattr(self.runtime, "energy_forecast", None) is not None,
             "plans_for_high_consumption": bool(settings.get("price_plan_high_consumption")),
@@ -1041,8 +1109,9 @@ class PriceOptimizationController:
             )
             self.plan = self._build_plan(series, limits, windows=windows)
             if not self.plan.ready:
-                self._publish("waiting_for_priority", "price_external_schedule_energy_unknown")
+                self._hold_by_external_schedule()
                 return
+            self.external_hold = None
             refused_before = len(self._refused_targets)
             failed_from = await self._apply_external_targets(windows, self.plan, limits)
             if len(self._refused_targets) == refused_before:

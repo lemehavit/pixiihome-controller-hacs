@@ -371,6 +371,9 @@
       "battery_savings_today": {
         "name": "Battery savings today"
       },
+      "integration_savings_today": {
+        "name": "Battery savings by this integration today"
+      },
       "battery_activity": {
         "name": "Battery activity"
       },
