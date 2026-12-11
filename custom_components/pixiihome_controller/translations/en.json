@@ -33,10 +33,11 @@
         "title": "Pixii settings",
         "menu_options": {
           "load_balancing": "Load balancing",
-          "scheduler": "Scheduler and control policy",
           "price_optimization": "Price optimization",
           "energy_forecast": "Energy forecast",
-          "ev_charging": "EV charging"
+          "ev_charging": "EV charging",
+          "heating": "Heating",
+          "scheduler": "Scheduler and control policy"
         }
       },
       "scheduler": {
@@ -174,6 +175,24 @@
             }
           }
         }
+      },
+      "heating": {
+        "title": "Heating",
+        "description": "Price-controlled heating chooses between an air-to-air heat pump and district heating every 15 minutes by comparing the cost of one kWh of heat. Heat pump: the climate entity it controls. Schedule: the district heating schedule select (for example Netatmo) and the names of its cold, mild and summer schedules. Price: empty uses the price optimization price. COP curve: outdoor °C:COP pairs; the default is the Mitsubishi FH35 (manufacturer data, estimated below -10 °C). Nothing is sent until both switches Price-controlled heating and Let heating control act are on.",
+        "data": {
+          "ac_entity": "Heat pump (climate)",
+          "schedule_entity": "District heating schedule (select)",
+          "indoor_temperature_entity": "Indoor temperature",
+          "outdoor_temperature_entity": "Outdoor temperature (sensor or weather)",
+          "weather_entity": "Weather forecast",
+          "price_entity": "Electricity price sensor (optional)",
+          "schedule_cold": "Cold schedule name",
+          "schedule_mild": "Mild schedule name",
+          "schedule_summer": "Summer schedule name",
+          "fan_mode": "Heat pump fan mode",
+          "price_includes_vat": "Price sensor includes VAT",
+          "cop_curve": "COP curve"
+        }
       }
     },
     "error": {
@@ -185,7 +204,9 @@
       "invalid_energy_forecast": "Select sensors (and a weather entity for temperature only).",
       "invalid_ev_charging": "Check the EV charging entities and limits.",
       "charger_start_and_pause_required": "Choose both a start and a pause entity, or neither.",
-      "grid_import_and_export_required": "Choose both a grid export and a grid import sensor, or neither."
+      "grid_import_and_export_required": "Choose both a grid export and a grid import sensor, or neither.",
+      "invalid_heating": "Check the heating entities.",
+      "invalid_cop_curve": "Write the COP curve as outdoor °C:COP pairs separated by commas, for example -7:3.0, 2:4.6."
     }
   },
   "services": {
@@ -397,6 +418,21 @@
       },
       "ev_charger_current": {
         "name": "EV charger current"
+      },
+      "heating_status": {
+        "name": "Heating control",
+        "state": {
+          "disabled": "Disabled",
+          "not_configured": "Not configured",
+          "waiting": "Waiting",
+          "shadow": "Shadow mode",
+          "active": "Active",
+          "override": "Paused after manual change",
+          "error": "Error"
+        }
+      },
+      "heating_break_even_price": {
+        "name": "Heat pump break-even price"
       }
     },
     "number": {
@@ -576,6 +612,90 @@
       },
       "ev_solar_stop_delay_minutes": {
         "name": "EV solar stop delay"
+      },
+      "heating_district_price_sek_per_mwh": {
+        "name": "District heating price excl. VAT"
+      },
+      "heating_grid_fee_sek_per_kwh": {
+        "name": "Grid fee excl. VAT"
+      },
+      "heating_energy_tax_sek_per_kwh": {
+        "name": "Energy tax excl. VAT"
+      },
+      "heating_supplier_markup_sek_per_kwh": {
+        "name": "Electricity supplier markup excl. VAT"
+      },
+      "heating_vat_percent": {
+        "name": "VAT"
+      },
+      "heating_cop_factor_percent": {
+        "name": "COP realism factor"
+      },
+      "heating_min_advantage_sek_per_kwh": {
+        "name": "Minimum advantage to switch heat source"
+      },
+      "heating_ac_day_mild_c": {
+        "name": "Heat pump day (mild schedule)"
+      },
+      "heating_ac_night_mild_c": {
+        "name": "Heat pump night (mild schedule)"
+      },
+      "heating_ac_morning_cold_c": {
+        "name": "Heat pump morning (cold schedule)"
+      },
+      "heating_ac_day_cold_c": {
+        "name": "Heat pump day (cold schedule)"
+      },
+      "heating_ac_night_cold_c": {
+        "name": "Heat pump night (cold schedule)"
+      },
+      "heating_morning_hour": {
+        "name": "Morning starts (hour)"
+      },
+      "heating_day_hour": {
+        "name": "Day starts (hour)"
+      },
+      "heating_night_hour": {
+        "name": "Night starts (hour)"
+      },
+      "heating_cold_outdoor_c": {
+        "name": "Cold schedule below outdoor"
+      },
+      "heating_pump_min_outdoor_c": {
+        "name": "Heat pump capacity limit outdoor"
+      },
+      "heating_min_indoor_c": {
+        "name": "Lowest indoor temperature"
+      },
+      "heating_summer_indoor_c": {
+        "name": "Summer: no heating above indoor"
+      },
+      "heating_summer_resume_indoor_c": {
+        "name": "Summer: heating again below indoor"
+      },
+      "heating_season_off_outdoor_c": {
+        "name": "Heat pump heating off above outdoor"
+      },
+      "heating_season_on_outdoor_c": {
+        "name": "Heat pump heating on below outdoor"
+      },
+      "heating_preheat_c": {
+        "name": "Preheat degrees"
+      },
+      "heating_preheat_hours": {
+        "name": "Preheat hours ahead"
+      },
+      "heating_preheat_max_indoor_c": {
+        "name": "Preheat only below indoor"
+      },
+      "heating_ac_min_switch_minutes": {
+        "name": "Minimum time between heat pump on/off"
+      },
+      "heating_schedule_min_switch_minutes": {
+        "name": "Minimum time between schedule changes"
+      },
+      "heating_manual_override_hours": {
+        "name": "Pause after manual change"
       }
     },
     "button": {
@@ -652,6 +772,21 @@
       },
       "ev_solar_car_before_battery": {
         "name": "EV before home battery on solar surplus"
+      },
+      "heating_control_enabled": {
+        "name": "Price-controlled heating"
+      },
+      "heating_live_control": {
+        "name": "Let heating control act"
+      },
+      "heating_preheat_enabled": {
+        "name": "Preheat before expensive hours"
+      },
+      "heating_battery_aware": {
+        "name": "Heat pump on battery electricity"
+      },
+      "heating_load_balancing_enabled": {
+        "name": "Heat pump load balancing"
       }
     }
   }

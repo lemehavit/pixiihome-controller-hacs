@@ -59,6 +59,7 @@ from .exceptions import (
     SchedulerClientError,
     SchedulerProtocolError,
 )
+from .heating_controller import HeatingController
 from .load_balancing_observer import LoadBalancingObserver
 from .meter_limit_controller import MeterLimitLoadBalancer
 from .panel import async_register_control_api
@@ -529,6 +530,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     runtime.price_optimization_controller.soc_guard.start()
     runtime.energy_forecast = EnergyForecastService(runtime)
     runtime.ev_charging = EvChargingController(runtime)
+    runtime.heating = HeatingController(runtime)
     runtime.battery_activity = BatteryActivityTracker(runtime)
     remove_retired_entities(hass, entry, runtime.serial)
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
@@ -617,6 +619,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await runtime.ev_charging.start()
     except Exception as error:  # noqa: BLE001 - EV charging is optional; never block setup
         runtime.ev_charging.status, runtime.ev_charging.reason = "error", str(error)
+    try:
+        await runtime.heating.start()
+    except Exception as error:  # noqa: BLE001 - heating control is optional; never block setup
+        runtime.heating.status, runtime.heating.reason = "error", str(error)
     try:
         runtime.battery_activity.start()
     except Exception:  # noqa: BLE001 - the activity log is optional; never block setup

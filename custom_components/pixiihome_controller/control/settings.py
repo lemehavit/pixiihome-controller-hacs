@@ -189,6 +189,89 @@ SETTING_SPECS: dict[str, SettingSpec] = {
     ),
     "ev_solar_start_delay_minutes": SettingSpec("ev_solar_start_delay_minutes", 3, 0, 60, 1, "min"),
     "ev_solar_stop_delay_minutes": SettingSpec("ev_solar_stop_delay_minutes", 5, 0, 60, 1, "min"),
+    "heating_control_enabled": SettingSpec("heating_control_enabled", False),
+    "heating_live_control": SettingSpec("heating_live_control", False),
+    "heating_preheat_enabled": SettingSpec("heating_preheat_enabled", False),
+    "heating_battery_aware": SettingSpec("heating_battery_aware", False),
+    "heating_load_balancing_enabled": SettingSpec("heating_load_balancing_enabled", False),
+    "heating_district_price_sek_per_mwh": SettingSpec(
+        "heating_district_price_sek_per_mwh", 831.2, 0.0, 5000.0, 0.1, "SEK/MWh"
+    ),
+    "heating_grid_fee_sek_per_kwh": SettingSpec(
+        "heating_grid_fee_sek_per_kwh", 0.2, 0.0, 5.0, 0.01, "SEK/kWh"
+    ),
+    "heating_energy_tax_sek_per_kwh": SettingSpec(
+        "heating_energy_tax_sek_per_kwh", 0.36, 0.0, 5.0, 0.01, "SEK/kWh"
+    ),
+    "heating_supplier_markup_sek_per_kwh": SettingSpec(
+        "heating_supplier_markup_sek_per_kwh", 0.0, 0.0, 5.0, 0.01, "SEK/kWh"
+    ),
+    "heating_vat_percent": SettingSpec(
+        "heating_vat_percent", 25.0, 0.0, 50.0, 1.0, "%"
+    ),
+    "heating_cop_factor_percent": SettingSpec(
+        "heating_cop_factor_percent", 85.0, 50.0, 120.0, 1.0, "%"
+    ),
+    "heating_min_advantage_sek_per_kwh": SettingSpec(
+        "heating_min_advantage_sek_per_kwh", 0.05, 0.0, 2.0, 0.01, "SEK/kWh"
+    ),
+    "heating_ac_day_mild_c": SettingSpec(
+        "heating_ac_day_mild_c", 22.0, 16.0, 31.0, 1.0, "°C"
+    ),
+    "heating_ac_night_mild_c": SettingSpec(
+        "heating_ac_night_mild_c", 18.0, 16.0, 31.0, 1.0, "°C"
+    ),
+    "heating_ac_morning_cold_c": SettingSpec(
+        "heating_ac_morning_cold_c", 25.0, 16.0, 31.0, 1.0, "°C"
+    ),
+    "heating_ac_day_cold_c": SettingSpec(
+        "heating_ac_day_cold_c", 24.0, 16.0, 31.0, 1.0, "°C"
+    ),
+    "heating_ac_night_cold_c": SettingSpec(
+        "heating_ac_night_cold_c", 19.0, 16.0, 31.0, 1.0, "°C"
+    ),
+    "heating_morning_hour": SettingSpec("heating_morning_hour", 6, 0, 23, 1, "h"),
+    "heating_day_hour": SettingSpec("heating_day_hour", 7, 0, 23, 1, "h"),
+    "heating_night_hour": SettingSpec("heating_night_hour", 21, 0, 23, 1, "h"),
+    "heating_cold_outdoor_c": SettingSpec(
+        "heating_cold_outdoor_c", 0.0, -30.0, 15.0, 0.5, "°C"
+    ),
+    "heating_pump_min_outdoor_c": SettingSpec(
+        "heating_pump_min_outdoor_c", -15.0, -30.0, 10.0, 0.5, "°C"
+    ),
+    "heating_min_indoor_c": SettingSpec(
+        "heating_min_indoor_c", 19.5, 10.0, 25.0, 0.5, "°C"
+    ),
+    "heating_summer_indoor_c": SettingSpec(
+        "heating_summer_indoor_c", 25.0, 18.0, 35.0, 0.5, "°C"
+    ),
+    "heating_summer_resume_indoor_c": SettingSpec(
+        "heating_summer_resume_indoor_c", 20.0, 10.0, 30.0, 0.5, "°C"
+    ),
+    "heating_season_off_outdoor_c": SettingSpec(
+        "heating_season_off_outdoor_c", 12.0, -10.0, 30.0, 0.5, "°C"
+    ),
+    "heating_season_on_outdoor_c": SettingSpec(
+        "heating_season_on_outdoor_c", 10.0, -10.0, 30.0, 0.5, "°C"
+    ),
+    "heating_preheat_c": SettingSpec(
+        "heating_preheat_c", 1.0, 0.0, 3.0, 1.0, "°C"
+    ),
+    "heating_preheat_hours": SettingSpec(
+        "heating_preheat_hours", 2.0, 0.5, 6.0, 0.5, "h"
+    ),
+    "heating_preheat_max_indoor_c": SettingSpec(
+        "heating_preheat_max_indoor_c", 23.0, 15.0, 28.0, 0.5, "°C"
+    ),
+    "heating_ac_min_switch_minutes": SettingSpec(
+        "heating_ac_min_switch_minutes", 30, 0, 240, 5, "min"
+    ),
+    "heating_schedule_min_switch_minutes": SettingSpec(
+        "heating_schedule_min_switch_minutes", 120, 0, 720, 5, "min"
+    ),
+    "heating_manual_override_hours": SettingSpec(
+        "heating_manual_override_hours", 3.0, 0.5, 24.0, 0.5, "h"
+    ),
 }
 
 
