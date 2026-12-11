@@ -257,6 +257,7 @@ async def test_load_balancing_options_menu_and_preserved_authority():
         "price_optimization",
         "energy_forecast",
         "ev_charging",
+        "heating",
         "scheduler",
     ]
     result = await flow.async_step_load_balancing(

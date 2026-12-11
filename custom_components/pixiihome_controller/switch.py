@@ -109,6 +109,31 @@ SWITCH_DESCRIPTIONS: tuple[PixiiSwitchDescription, ...] = (
         feature=PixiiFeature.EV_CHARGING,
     ),
     PixiiSwitchDescription(
+        "heating_control_enabled",
+        setting_key="heating_control_enabled",
+        feature=PixiiFeature.HEATING,
+    ),
+    PixiiSwitchDescription(
+        "heating_live_control",
+        setting_key="heating_live_control",
+        feature=PixiiFeature.HEATING,
+    ),
+    PixiiSwitchDescription(
+        "heating_preheat_enabled",
+        setting_key="heating_preheat_enabled",
+        feature=PixiiFeature.HEATING,
+    ),
+    PixiiSwitchDescription(
+        "heating_battery_aware",
+        setting_key="heating_battery_aware",
+        feature=PixiiFeature.HEATING,
+    ),
+    PixiiSwitchDescription(
+        "heating_load_balancing_enabled",
+        setting_key="heating_load_balancing_enabled",
+        feature=PixiiFeature.HEATING,
+    ),
+    PixiiSwitchDescription(
         "adaptive_peak_shaving",
         controller_key="adaptive_peak_shaving_enabled",
         # Reuse the old entity identity so existing dashboards keep working.

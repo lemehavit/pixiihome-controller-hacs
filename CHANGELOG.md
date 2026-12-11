@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.5.40 — 2026-12-11
+
+- Ny underenhet **Värme**: prisstyrd värme som var 15:e minut väljer mellan
+  luft-luft-värmepumpen och fjärrvärmen efter vad en kWh värme kostar.
+  Pumpens kostnad = (elpris + överföring + skatt + påslag, med moms) / COP vid
+  utetemperaturen (prognos från väderentiteten). Standardkurvan är Mitsubishi
+  FH35 (MUZ-FH35VEHZ) från tillverkarens EN 14825-data, uppskattad under
+  −10 °C, med verklighetsfaktor 85 %. Fjärrvärme 831,20 kr/MWh + 25 % moms.
+- Styr värmepumpens `climate` (värme med börvärde för tid på dygnet, annars av)
+  och fjärrvärmens schema-`select` (Svalt/Standard/No Heating). Standardvärdena
+  följer de tidigare automationerna: Svalt dag 22/natt 18 °C, Standard morgon
+  25/dag 24/natt 19 °C, Standard under 0 °C ute, värmepump av över 12 °C,
+  sommarläge 25/20 °C inne. Allt går att ändra.
+- Skydd: lägsta innetemperatur 19,5 °C och pumpens gräns −15 °C ger alltid
+  Standard, minsta tid mellan av/på (30 min) och schemabyten (120 min),
+  paus i 3 h efter manuell ändring, väntar när Netatmo är otillgängligt.
+- Tillval (av): förvärmning före dyra timmar, el från planerad batteriurladdning
+  värderas till laddpriset, lastbalansering mot huvudsäkringen.
+- Två brytare: *Prisstyrd värme* (räknar och loggar, skuggläge) och *Låt
+  värmestyrningen styra* (skickar kommandon). Båda av som standard. Varje
+  beslut och kommando loggas med orsak. Sensorer *Värmestyrning* och
+  *Brytpunkt elpris för värmepump*. Guide: docs/heating.md.
+
 ## 0.5.39 — 2026-12-08
 
 - *Minsta nettovinst för att köra över aggregatorn* begränsar inte längre

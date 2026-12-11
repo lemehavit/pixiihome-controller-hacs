@@ -27,6 +27,7 @@ from .const import (
     NAME,
 )
 from .control.ev_charging import CONF_EV_CHARGING, EvChargingConfig
+from .control.heating import CONF_HEATING, HeatingConfig
 from .control.load_balancing import CONF_LOAD_BALANCING, LoadBalancingConfig
 from .control.models import RuntimeMode
 from .control.policy import AutomationPolicy
@@ -75,6 +76,14 @@ EV_ENTITY_FIELDS: tuple[tuple[str, str | list[str], str | None], ...] = (
     ("solar_forecast_tomorrow", "sensor", None),
 )
 EV_DEVICE_FIELDS = ("charger_device", "car_device")
+HEATING_ENTITY_FIELDS: dict[str, tuple[list[str], str | None]] = {
+    "ac_entity": (["climate"], None),
+    "schedule_entity": (["select"], None),
+    "indoor_temperature_entity": (["sensor"], "temperature"),
+    "outdoor_temperature_entity": (["sensor", "weather"], None),
+    "weather_entity": (["weather"], None),
+    "price_entity": (["sensor"], None),
+}
 EVSTRING_FIELDS = (*EV_DEVICE_FIELDS, *(key for key, _, _ in EV_ENTITY_FIELDS))
 EV_SECTIONS: dict[str, tuple[str, ...]] = {
     "charger": (
@@ -289,7 +298,7 @@ class PixiihomeControllerOptionsFlow(config_entries.OptionsFlow):
             step_id="init",
             menu_options=[
                 "load_balancing", "price_optimization", "energy_forecast", "ev_charging",
-                "scheduler",
+                "heating", "scheduler",
             ],
         )
 
@@ -509,6 +518,49 @@ class PixiihomeControllerOptionsFlow(config_entries.OptionsFlow):
             )
         return self.async_show_form(
             step_id="ev_charging", data_schema=vol.Schema(schema), errors=errors
+        )
+
+    async def async_step_heating(self, user_input: dict[str, Any] | None = None):
+        """Choose the heat pump, the radiator schedule, temperatures and the COP curve."""
+        try:
+            config = HeatingConfig.from_mapping(self._config_entry.options.get(CONF_HEATING))
+        except (TypeError, ValueError):
+            config = HeatingConfig()
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            values = {key: user_input.get(key, "") for key in HEATING_ENTITY_FIELDS}
+            values.update({k: v for k, v in user_input.items() if k not in HEATING_ENTITY_FIELDS})
+            try:
+                config = HeatingConfig.from_mapping(values)
+            except (TypeError, ValueError) as error:
+                errors["base"] = (
+                    "invalid_cop_curve" if str(error) == "invalid_cop_curve" else "invalid_heating"
+                )
+            else:
+                options = {**self._config_entry.options, CONF_HEATING: config.as_dict()}
+                return self.async_create_entry(title="", data=options)
+        values = config.as_dict()
+        schema: dict[Any, Any] = {}
+        for key, (domains, device_class) in HEATING_ENTITY_FIELDS.items():
+            value = values[key]
+            marker = (
+                vol.Optional(key, description={"suggested_value": value})
+                if value else vol.Optional(key)
+            )
+            filter_: selector.EntityWithDeviceFilterSelectorConfig = (
+                {"domain": domains, "device_class": device_class}
+                if device_class else {"domain": domains}
+            )
+            schema[marker] = selector.EntitySelector(
+                selector.EntitySelectorConfig(filter=filter_)
+            )
+        for key in ("schedule_cold", "schedule_mild", "schedule_summer", "fan_mode", "cop_curve"):
+            schema[vol.Required(key, default=values[key])] = selector.TextSelector()
+        schema[vol.Required("price_includes_vat", default=values["price_includes_vat"])] = (
+            selector.BooleanSelector()
+        )
+        return self.async_show_form(
+            step_id="heating", data_schema=vol.Schema(schema), errors=errors
         )
 
     async def async_step_load_balancing(self, user_input: dict[str, Any] | None = None):

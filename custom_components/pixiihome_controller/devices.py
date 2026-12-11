@@ -23,6 +23,7 @@ class PixiiFeature(StrEnum):
     PRICE_OPTIMIZATION = "price_optimization"
     ENERGY_FORECAST = "energy_forecast"
     EV_CHARGING = "ev_charging"
+    HEATING = "heating"
 
 
 FEATURE_NAMES: dict[PixiiFeature, str] = {
@@ -34,6 +35,7 @@ FEATURE_NAMES: dict[PixiiFeature, str] = {
     PixiiFeature.PRICE_OPTIMIZATION: "Price optimization",
     PixiiFeature.ENERGY_FORECAST: "Energy forecast",
     PixiiFeature.EV_CHARGING: "EV charging",
+    PixiiFeature.HEATING: "Heating",
 }
 
 
@@ -103,6 +105,8 @@ def setting_feature(key: str) -> PixiiFeature:
         return PixiiFeature.PRICE_OPTIMIZATION
     if key.startswith("ev_"):
         return PixiiFeature.EV_CHARGING
+    if key.startswith("heating_"):
+        return PixiiFeature.HEATING
     raise ValueError(f"Operational setting has no device group: {key}")
 
 

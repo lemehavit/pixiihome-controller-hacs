@@ -33,10 +33,11 @@
         "title": "Pixii-inställningar",
         "menu_options": {
           "load_balancing": "Lastbalansering",
-          "scheduler": "Scheman och styrpolicy",
           "price_optimization": "Prisoptimering",
           "energy_forecast": "Energiprognos",
-          "ev_charging": "Elbilsladdning"
+          "ev_charging": "Elbilsladdning",
+          "heating": "Värme",
+          "scheduler": "Scheman och styrpolicy"
         }
       },
       "scheduler": {
@@ -173,6 +174,24 @@
             }
           }
         }
+      },
+      "heating": {
+        "title": "Värme",
+        "description": "Prisstyrd värme väljer var 15:e minut mellan luft-luft-värmepumpen och fjärrvärmen genom att jämföra vad en kWh värme kostar. Värmepump: climate-entiteten som styrs. Schema: fjärrvärmens schemaväljare (t.ex. Netatmo) och namnen på kalla, milda och sommarschemat. Pris: tomt använder prisoptimeringens pris. COP-kurva: par av ute-°C:COP; standard är Mitsubishi FH35 (tillverkardata, uppskattad under −10 °C). Inget skickas förrän både Prisstyrd värme och Låt värmestyrningen styra är på.",
+        "data": {
+          "ac_entity": "Värmepump (climate)",
+          "schedule_entity": "Fjärrvärmeschema (select)",
+          "indoor_temperature_entity": "Innetemperatur",
+          "outdoor_temperature_entity": "Utetemperatur (sensor eller väder)",
+          "weather_entity": "Väderprognos",
+          "price_entity": "Elprissensor (valfri)",
+          "schedule_cold": "Namn på kalla schemat",
+          "schedule_mild": "Namn på milda schemat",
+          "schedule_summer": "Namn på sommarschemat",
+          "fan_mode": "Pumpens fläktläge",
+          "price_includes_vat": "Prissensorn har moms",
+          "cop_curve": "COP-kurva"
+        }
       }
     },
     "error": {
@@ -184,7 +203,9 @@
       "invalid_energy_forecast": "Välj sensorer (och endast väderentitet för temperatur).",
       "invalid_ev_charging": "Kontrollera entiteter och gränser för elbilsladdning.",
       "charger_start_and_pause_required": "Välj både start- och pausentitet, eller ingen av dem.",
-      "grid_import_and_export_required": "Välj både sensor för export och import till nätet, eller ingen av dem."
+      "grid_import_and_export_required": "Välj både sensor för export och import till nätet, eller ingen av dem.",
+      "invalid_heating": "Kontrollera värmens entiteter.",
+      "invalid_cop_curve": "Skriv COP-kurvan som ute-°C:COP-par med komma emellan, t.ex. -7:3.0, 2:4.6."
     }
   },
   "services": {
@@ -386,6 +407,21 @@
       },
       "ev_charger_current": {
         "name": "Elbil laddström"
+      },
+      "heating_status": {
+        "name": "Värmestyrning",
+        "state": {
+          "disabled": "Avstängd",
+          "not_configured": "Inte konfigurerad",
+          "waiting": "Väntar",
+          "shadow": "Skuggläge",
+          "active": "Aktiv",
+          "override": "Pausad efter manuell ändring",
+          "error": "Fel"
+        }
+      },
+      "heating_break_even_price": {
+        "name": "Brytpunkt elpris för värmepump"
       }
     },
     "number": {
@@ -490,6 +526,90 @@
       },
       "ev_solar_stop_delay_minutes": {
         "name": "Elbil solstopp fördröjning"
+      },
+      "heating_district_price_sek_per_mwh": {
+        "name": "Fjärrvärmepris exkl. moms"
+      },
+      "heating_grid_fee_sek_per_kwh": {
+        "name": "Elöverföring exkl. moms"
+      },
+      "heating_energy_tax_sek_per_kwh": {
+        "name": "Energiskatt exkl. moms"
+      },
+      "heating_supplier_markup_sek_per_kwh": {
+        "name": "Elhandelspåslag exkl. moms"
+      },
+      "heating_vat_percent": {
+        "name": "Moms"
+      },
+      "heating_cop_factor_percent": {
+        "name": "Verklighetsfaktor för COP"
+      },
+      "heating_min_advantage_sek_per_kwh": {
+        "name": "Minsta fördel för att byta värmekälla"
+      },
+      "heating_ac_day_mild_c": {
+        "name": "Värmepump dag (Svalt)"
+      },
+      "heating_ac_night_mild_c": {
+        "name": "Värmepump natt (Svalt)"
+      },
+      "heating_ac_morning_cold_c": {
+        "name": "Värmepump morgon (Standard)"
+      },
+      "heating_ac_day_cold_c": {
+        "name": "Värmepump dag (Standard)"
+      },
+      "heating_ac_night_cold_c": {
+        "name": "Värmepump natt (Standard)"
+      },
+      "heating_morning_hour": {
+        "name": "Morgon börjar (timme)"
+      },
+      "heating_day_hour": {
+        "name": "Dag börjar (timme)"
+      },
+      "heating_night_hour": {
+        "name": "Natt börjar (timme)"
+      },
+      "heating_cold_outdoor_c": {
+        "name": "Standardschema under utetemp"
+      },
+      "heating_pump_min_outdoor_c": {
+        "name": "Pumpens kapacitetsgräns ute"
+      },
+      "heating_min_indoor_c": {
+        "name": "Lägsta innetemperatur"
+      },
+      "heating_summer_indoor_c": {
+        "name": "Sommar: ingen värme över inne"
+      },
+      "heating_summer_resume_indoor_c": {
+        "name": "Sommar: värme igen under inne"
+      },
+      "heating_season_off_outdoor_c": {
+        "name": "Värmepump av över utetemp"
+      },
+      "heating_season_on_outdoor_c": {
+        "name": "Värmepump på under utetemp"
+      },
+      "heating_preheat_c": {
+        "name": "Förvärmning grader"
+      },
+      "heating_preheat_hours": {
+        "name": "Förvärmning timmar före"
+      },
+      "heating_preheat_max_indoor_c": {
+        "name": "Förvärm bara under inne"
+      },
+      "heating_ac_min_switch_minutes": {
+        "name": "Minsta tid mellan pump av/på"
+      },
+      "heating_schedule_min_switch_minutes": {
+        "name": "Minsta tid mellan schemabyten"
+      },
+      "heating_manual_override_hours": {
+        "name": "Paus efter manuell ändring"
       }
     },
     "switch": {
@@ -528,6 +648,21 @@
       },
       "ev_solar_car_before_battery": {
         "name": "Elbil före hembatteri vid solöverskott"
+      },
+      "heating_control_enabled": {
+        "name": "Prisstyrd värme"
+      },
+      "heating_live_control": {
+        "name": "Låt värmestyrningen styra"
+      },
+      "heating_preheat_enabled": {
+        "name": "Förvärm före dyra timmar"
+      },
+      "heating_battery_aware": {
+        "name": "Värmepump på batteriel"
+      },
+      "heating_load_balancing_enabled": {
+        "name": "Lastbalansering för värmepumpen"
       }
     },
     "button": {

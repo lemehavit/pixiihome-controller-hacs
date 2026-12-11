@@ -155,6 +155,9 @@ async def async_setup_entry(
     if getattr(runtime, "ev_charging", None) is not None:
         entities.append(PixiiEvChargingSensor(runtime, parent_device_id))
         entities.append(PixiiEvChargerCurrentSensor(runtime, parent_device_id))
+    if getattr(runtime, "heating", None) is not None:
+        entities.append(PixiiHeatingSensor(runtime, parent_device_id))
+        entities.append(PixiiHeatingBreakEvenSensor(runtime, parent_device_id))
     if getattr(runtime, "battery_activity", None) is not None:
         entities.append(PixiiBatteryActivitySensor(runtime))
     if getattr(runtime, "energy_forecast", None) is not None:
@@ -385,6 +388,74 @@ class PixiiEvChargerCurrentSensor(PixiiEvChargingSensor):
             "min_current_a": config.min_current_a,
             "max_current_a": config.max_current_a,
             "affects_battery": False,
+        }
+
+
+class PixiiHeatingSensor(SensorEntity):
+    """Price-controlled heating: cheapest heat source now, the plan and reasons."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "heating_status"
+    _unrecorded_attributes = frozenset({"plan", "slots", "recent_actions"})
+
+    def __init__(self, runtime: RuntimeData, parent_device_id: str | None = None) -> None:
+        controller = runtime.heating
+        if controller is None:
+            raise RuntimeError("heating sensor requires a controller")
+        self.runtime = runtime
+        self.controller = controller
+        self._attr_unique_id = f"{runtime.serial}_heating_status"
+        self._attr_device_info = feature_device_info(
+            runtime.serial, PixiiFeature.HEATING, parent_device_id,
+        )
+        self._remove_listener = None
+
+    async def async_added_to_hass(self) -> None:
+        self._remove_listener = self.controller.add_listener(self._state_changed)
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._remove_listener is not None:
+            self._remove_listener()
+            self._remove_listener = None
+
+    def _state_changed(self) -> None:
+        self.schedule_update_ha_state()
+
+    @property
+    def native_value(self) -> str:
+        return self.controller.status
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return self.controller.attributes()
+
+
+class PixiiHeatingBreakEvenSensor(PixiiHeatingSensor):
+    """Electricity price below which the heat pump is the cheaper heat source now."""
+
+    _attr_translation_key = "heating_break_even_price"
+    _attr_native_unit_of_measurement = "SEK/kWh"
+    _attr_suggested_display_precision = 2
+    _unrecorded_attributes = frozenset()
+
+    def __init__(self, runtime: RuntimeData, parent_device_id: str | None = None) -> None:
+        super().__init__(runtime, parent_device_id)
+        self._attr_unique_id = f"{runtime.serial}_heating_break_even_price"
+
+    @property
+    def native_value(self) -> float | None:  # type: ignore[override]
+        return self.controller.break_even()
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        c = self.controller
+        decision = c.decision
+        return {
+            "outdoor_temperature": c.outdoor_c,
+            "cheapest_source": None if decision is None else (
+                "heat_pump" if decision.pump_cheaper else "district_heating"
+            ),
+            "price_includes_vat": c.config.price_includes_vat,
         }
 
 
