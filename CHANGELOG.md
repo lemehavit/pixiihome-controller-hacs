@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.42 — 2026-12-14
+
+- Värmestyrningen ger Netatmo 5 minuter att visa ett nytt schema. Netatmo
+  ändrar schemat via molnet en till två minuter efter kommandot. Under tiden
+  loggades *Väntar med byte till värmeschema Standard*, och om Netatmo samtidigt
+  blev otillgängligt och kom tillbaka med det gamla schemat kunde det tolkas
+  som en manuell ändring och pausa styrningen i 3 timmar.
+
 ## 0.5.41 — 2026-12-14
 
 - Värmestyrningen loggar inte längre *Väntar på select.tallen* varje timme.

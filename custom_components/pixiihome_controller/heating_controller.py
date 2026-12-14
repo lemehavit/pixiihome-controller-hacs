@@ -60,6 +60,8 @@ LOAD_HOLD = timedelta(minutes=15)
 OBSERVER_MAX_AGE_SECONDS = 30
 # Netatmo goes unavailable for a few minutes every hour; only a longer gap is logged.
 UNAVAILABLE_LOG_MINUTES = 15
+# How long a sent schedule change may take to show on the select.
+SCHEDULE_APPLY_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -568,8 +570,14 @@ class HeatingController:
             else:
                 self._last_logged.pop("shadow_schedule", None)
             return False
-        # Someone else changed the schedule after us: leave it for a while.
         sent = self.schedule_sent
+        # Netatmo applies a schedule change through its cloud a minute or two later.
+        if (
+            sent is not None and sent.get("own") is True and sent.get("option") == wanted
+            and schedule_now != wanted and self._sent_within(sent, now, SCHEDULE_APPLY_SECONDS)
+        ):
+            return False
+        # Someone else changed the schedule after us: leave it for a while.
         if (
             sent is not None and schedule_now != sent.get("option")
             and self._changed_by_other(state, sent)
@@ -609,6 +617,13 @@ class HeatingController:
         )
         self.schedule_sent = {"option": wanted, "at": now.isoformat(), "own": True}
         return True
+
+    @staticmethod
+    def _sent_within(sent: Mapping[str, Any], now: datetime, seconds: float) -> bool:
+        try:
+            return (now - datetime.fromisoformat(str(sent.get("at")))).total_seconds() < seconds
+        except ValueError:
+            return False
 
     def _unavailable_long(self, key: str, now: datetime) -> bool:
         since = self._unavailable_since.setdefault(key, now)
