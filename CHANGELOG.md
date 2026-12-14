@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.5.41 — 2026-12-14
+
+- Värmestyrningen loggar inte längre *Väntar på select.tallen* varje timme.
+  Netatmo är otillgängligt några minuter varje timme; nu loggas det bara om
+  schemat eller värmepumpen varit otillgänglig i över 15 minuter. I
+  skuggläget 11–14 december var 40 av 47 loggrader sådana.
+
 ## 0.5.40 — 2026-12-11
 
 - Ny underenhet **Värme**: prisstyrd värme som var 15:e minut väljer mellan

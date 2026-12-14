@@ -379,12 +379,16 @@ async def test_manual_change_pauses_control() -> None:
 
 @pytest.mark.asyncio
 async def test_unavailable_schedule_is_waited_for() -> None:
-    controller, hass, _ = make_controller(
+    controller, hass, clock = make_controller(
         {"heating_control_enabled": True, "heating_live_control": True}, [9.0] * 40,
     )
     hass.states.set("select.tallen", "unavailable")
     await controller.tick()
     assert not any(c[0] == "select" for c in hass.services.calls)
+    # Netatmo's hourly blip is not logged; a longer outage is.
+    assert "Väntar på select.tallen" not in hass.bus.messages
+    clock[0] = NOW + timedelta(minutes=16)
+    await controller.tick()
     assert "Väntar på select.tallen" in hass.bus.messages
 
 
