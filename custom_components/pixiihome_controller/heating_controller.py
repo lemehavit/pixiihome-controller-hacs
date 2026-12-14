@@ -58,6 +58,8 @@ UNAVAILABLE = {"unknown", "unavailable", ""}
 AC_START_HEADROOM_A = 7.0
 LOAD_HOLD = timedelta(minutes=15)
 OBSERVER_MAX_AGE_SECONDS = 30
+# Netatmo goes unavailable for a few minutes every hour; only a longer gap is logged.
+UNAVAILABLE_LOG_MINUTES = 15
 
 
 @dataclass(frozen=True)
@@ -104,6 +106,7 @@ class HeatingController:
         self._forecast_at: float | None = None
         self._price_cache: tuple[Any, tuple[Any, ...]] | None = None
         self._last_logged: dict[str, str] = {}
+        self._unavailable_since: dict[str, datetime] = {}
         self._store: Store[dict[str, Any]] | None = None
         self._task: asyncio.Task[None] | None = None
         self._wake = asyncio.Event()
@@ -545,9 +548,12 @@ class HeatingController:
             return False
         cause = f"Vem: {self._who()}. Varför: {decision.schedule_reason}"
         if schedule_now is None:
-            self._log_once("schedule_wait", f"Väntar på {config.schedule_entity}",
-                           "Vem: Värmestyrning. Varför: schemat är otillgängligt just nu")
+            if self._unavailable_long("schedule", now):
+                self._log_once("schedule_wait", f"Väntar på {config.schedule_entity}",
+                               "Vem: Värmestyrning. Varför: schemat har varit otillgängligt "
+                               f"i över {UNAVAILABLE_LOG_MINUTES} min")
             return False
+        self._unavailable_since.pop("schedule", None)
         self._last_logged.pop("schedule_wait", None)
         state = self._state(config.schedule_entity)
         options = list(getattr(state, "attributes", {}).get("options") or [])
@@ -604,6 +610,10 @@ class HeatingController:
         self.schedule_sent = {"option": wanted, "at": now.isoformat(), "own": True}
         return True
 
+    def _unavailable_long(self, key: str, now: datetime) -> bool:
+        since = self._unavailable_since.setdefault(key, now)
+        return now - since >= timedelta(minutes=UNAVAILABLE_LOG_MINUTES)
+
     def _changed_by_other(self, state: Any, sent: Mapping[str, Any]) -> bool:
         try:
             sent_at = datetime.fromisoformat(str(sent.get("at")))
@@ -620,9 +630,12 @@ class HeatingController:
     ) -> bool:
         command = decision.ac
         if ac_state is None or ac_state.state in UNAVAILABLE:
-            self._log_once("ac_wait", f"Väntar på {config.ac_entity}",
-                           "Vem: Värmestyrning. Varför: värmepumpen är otillgänglig just nu")
+            if self._unavailable_long("ac", now):
+                self._log_once("ac_wait", f"Väntar på {config.ac_entity}",
+                               "Vem: Värmestyrning. Varför: värmepumpen har varit otillgänglig "
+                               f"i över {UNAVAILABLE_LOG_MINUTES} min")
             return False
+        self._unavailable_since.pop("ac", None)
         self._last_logged.pop("ac_wait", None)
         if command.mode == "keep":
             return False
