@@ -426,3 +426,27 @@ async def test_load_balancing_keeps_the_pump_off_near_the_fuse() -> None:
     await controller.tick()
     assert hass.services.calls == []
     assert controller.headroom_a == pytest.approx(4.0)
+
+
+@pytest.mark.asyncio
+async def test_schedule_change_is_given_time_to_show() -> None:
+    controller, hass, clock = make_controller(
+        {"heating_control_enabled": True, "heating_live_control": True}, [9.0] * 40,
+    )
+    await controller.tick()
+    assert ("select", "select_option",
+            {"entity_id": "select.tallen", "option": "Standard"}) in hass.services.calls
+    # Netatmo still shows Svalt a minute later, and blips back from unavailable.
+    clock[0] = NOW + timedelta(minutes=1)
+    hass.states.set("select.tallen", "Svalt", changed=clock[0],
+                    options=["Standard", "Svalt", "No Heating", "Work"])
+    hass.services.calls.clear()
+    await controller.tick()
+    assert hass.services.calls == []
+    assert controller.schedule_override_until is None
+    assert not any(m.startswith("Väntar med byte") for m in hass.bus.messages)
+    clock[0] = NOW + timedelta(minutes=2)
+    hass.states.set("select.tallen", "Standard", changed=clock[0],
+                    options=["Standard", "Svalt", "No Heating", "Work"])
+    await controller.tick()
+    assert hass.services.calls == [] and controller.status == "active"
