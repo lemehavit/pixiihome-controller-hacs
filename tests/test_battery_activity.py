@@ -133,6 +133,30 @@ def test_new_and_removed_external_schedules_are_logged() -> None:
     assert "removed" in runtime.events[-1]["message"]
 
 
+def test_fcr_window_shortened_by_price_optimization_is_logged_as_ours() -> None:
+    # 14 Dec 2026 our own shortening of FCR-D Down 15:00-00:00 to 19:30-00:00
+    # was logged as a new schedule plus one removed "outside this integration".
+    full = _schedule(NOW + timedelta(hours=2), 540, 123, None)
+    rest = _schedule(NOW + timedelta(hours=6, minutes=30), 270, 123, None)
+    runtime = _runtime()
+    runtime.scheduler_coordinator.last_good_snapshot = SimpleNamespace(schedules=(full,))
+    runtime.price_optimization_controller = SimpleNamespace(
+        deleted_external=set(),
+        trimmed_external={(7, full.start_epoch): (rest.start_epoch, rest.end_epoch)},
+    )
+    clock = [NOW]
+    tracker = _tracker(runtime, clock)
+    tracker.sample()
+    runtime.scheduler_coordinator.last_good_snapshot = SimpleNamespace(schedules=(rest,))
+    clock[0] += timedelta(seconds=15)
+    tracker.sample()
+    messages = [event["message"] for event in runtime.events]
+    assert not any("New external schedule" in m for m in messages)
+    assert not any("External schedule removed" in m for m in messages)
+    shortened = "Aggregator schedule shortened by price optimization"
+    assert any(m.startswith(shortened) for m in messages)
+
+
 @pytest.mark.parametrize("lifecycle", ["owned", "provisional", "conflicted", "orphaned"])
 def test_our_own_price_schedule_is_not_reported_as_external(lifecycle) -> None:
     # A conflicted record is ours while its removal is checked; its

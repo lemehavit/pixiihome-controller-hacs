@@ -399,11 +399,6 @@ def decide(
             f"ute {_temp(inputs.outdoor_c)} °C, under pumpens gräns "
             f"{_temp(settings.pump_min_outdoor_c)} °C"
         )
-    elif inputs.outdoor_c < settings.cold_outdoor_c:
-        schedule = config.schedule_cold
-        schedule_reason = (
-            f"ute {_temp(inputs.outdoor_c)} °C, under {_temp(settings.cold_outdoor_c)} °C"
-        )
     elif district_share >= SCHEDULE_DISTRICT_SHARE:
         schedule = config.schedule_cold
         schedule_reason = (
@@ -431,11 +426,12 @@ def decide(
     elif not pump_cheaper:
         ac, ac_reason = AcCommand("off"), f"fjärrvärmen billigast: {cost_text}"
     else:
-        # The higher (Standard) setpoints follow cold weather or a cold house, not a
+        # The higher (cold) setpoints follow cold weather or a cold house, not a
         # schedule change made only because district heating is cheaper soon.
-        cold = schedule == config.schedule_cold and (
-            guard or inputs.outdoor_c < settings.cold_outdoor_c
-        )
+        # Cold weather alone no longer puts the radiators on the cold schedule
+        # (16 Dec 2026: the radiators then heated beside the cheaper heat pump
+        # all night); the heat pump carries more at its cold setpoints instead.
+        cold = guard or inputs.outdoor_c < settings.cold_outdoor_c
         hour = now.hour + now.minute / 60
         first = settings.morning_hour if cold else settings.day_hour
         if hour >= settings.night_hour or hour < first:

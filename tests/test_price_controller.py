@@ -3123,3 +3123,160 @@ def test_waiting_for_idle_is_not_shown_as_a_failed_write():
 
     assert reason_text("price_create_waits_for_idle").startswith("Nytt schema skrivs")
     assert "kunde inte" in reason_text("price_create_refused")
+
+
+# ----- 0.5.43: the aggregator takes FCR-D Down back --------------------------------------
+
+
+def _fcr_schedule(start, hours, *, index=3, service_type=123):
+    from dataclasses import replace
+
+    return replace(
+        external_schedule(start, duration=int(hours * 3600)),
+        sch_index=index, service_type=service_type,
+    )
+
+
+async def _taken(monkeypatch):
+    """A controller that shortened FCR-D Down base..base+9h to base+2h..+9h."""
+    controller, _, base, logged = _fcr_setup(monkeypatch)
+    saved = {}
+
+    async def save(key, value):
+        saved[key] = value
+
+    async def trim(**kwargs):
+        return {"status": "trimmed"}
+
+    controller.runtime.async_save_aps_state = save
+    controller.runtime.gateway_scheduler = SimpleNamespace(trim_external_schedule=trim)
+    window = controller._external_windows[0]
+    schedule = controller._external_meta[0][0]
+    action = _discharge(base, 2, 3.1)
+    assert await controller._trim_fcr_window(window, schedule, [action]) == "done"
+    return controller, base, logged, saved, schedule
+
+
+@pytest.mark.asyncio
+async def test_taken_fcr_time_is_remembered_in_the_journal(monkeypatch):
+    controller, base, _, saved, schedule = await _taken(monkeypatch)
+
+    state = saved["fcr_override_state"]
+    taken = (schedule.sch_index, schedule.start_epoch,
+             int(base.timestamp()), int((base + timedelta(hours=2)).timestamp()))
+    assert state == {"taken": [list(taken)], "paused_until": None}
+    assert controller.trimmed_external[(schedule.sch_index, schedule.start_epoch)] == (
+        int((base + timedelta(hours=2)).timestamp()),
+        int((base + timedelta(hours=9)).timestamp()),
+    )
+    # A restart reads it back from the control journal.
+    restarted = PriceOptimizationController(controller.runtime)  # type: ignore[arg-type]
+    controller.runtime.control_journal = SimpleNamespace(controller_state=saved)
+    assert not restarted._fcr_paused()
+    assert restarted._fcr_taken == [taken]
+
+
+@pytest.mark.asyncio
+async def test_new_aggregator_fcr_in_taken_time_pauses_taking_fcr(monkeypatch):
+    """14 Dec 2026: FCR-D Down came back every hour from hh:05 over our sale."""
+    controller, base, logged, saved, schedule = await _taken(monkeypatch)
+    # The remainder we left and a stale copy of the original are not a reclaim.
+    remainder = _fcr_schedule(base + timedelta(hours=2), 7)
+    stale = schedule
+    await controller._note_fcr_reclaim([remainder, stale])
+    assert not controller._fcr_paused()
+
+    back = _fcr_schedule(base + timedelta(minutes=65), 54 / 60, index=9)
+    await controller._note_fcr_reclaim([remainder, back])
+
+    assert controller._fcr_paused()
+    assert saved["fcr_override_state"]["paused_until"] is not None
+    assert logged[-1].startswith("The aggregator took back FCR-D Down")
+    # The taken time counts as FCR-D Down again, also where it is not yet listed.
+    windows = controller._reclaimed_fcr_windows([])
+    assert len(windows) == 1 and windows[0].neutral and not windows[0].adjustable
+    assert windows[0].end == base + timedelta(hours=2)
+
+
+@pytest.mark.asyncio
+async def test_fcr_running_in_taken_time_pauses_taking_fcr(monkeypatch):
+    controller, base, logged, _, _ = await _taken(monkeypatch)
+    controller._fcr_taken = [
+        (row[0], row[1], int(datetime.now(UTC).timestamp()) - 60, row[3])
+        for row in controller._fcr_taken
+    ]
+    await controller._note_fcr_reclaim(running=True)
+    assert controller._fcr_paused()
+
+
+@pytest.mark.asyncio
+async def test_paused_fcr_override_plans_around_fcr_again(monkeypatch):
+    from custom_components.pixiihome_controller.control.price_optimization import PricePlan
+
+    controller, series, base, _ = _fcr_setup(monkeypatch)
+    controller._fcr_state_loaded = True
+    controller.fcr_override_paused_until = datetime.now(UTC) + timedelta(days=7)
+    discharge = _discharge(base + timedelta(hours=2), 1, 5.0)
+    controller._build_plan = lambda *a, windows=(), **k: PricePlan(  # type: ignore[method-assign]
+        (discharge,) if any(w.adjustable for w in windows) else (), (), "fp", 50.0, 90.0, 5.0,
+    )
+
+    windows = controller._with_adjustable_targets(series, {})
+
+    assert [w.adjustable for w in windows] == [False]
+    assert controller.override_status == "paused_aggregator_took_back"
+    assert controller.attributes()["fcr_override_paused_until"] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_removal_refused_while_another_service_runs_waits(monkeypatch):
+    """13-14 Dec 2026: 16 h "blocked" because FCR-D Down ran during a removal."""
+    import custom_components.pixiihome_controller.price_controller as module
+    from custom_components.pixiihome_controller.scheduler.ownership import (
+        OwnershipLifecycle,
+        SchedulerOwnershipRecord,
+    )
+
+    logged = []
+    monkeypatch.setattr(module, "log_activity",
+                        lambda _runtime, _key, message, *_args: logged.append(message))
+    instance, mutations = runtime()
+    start = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=20)
+    instance.scheduler_ownership.records[1000000000099] = SchedulerOwnershipRecord(
+        "entry", "gateway", 1000000000099, "peakshaving",
+        {"starttime": start.isoformat(), "duration": 1800,
+         "values": {"exportlim": 0.0, "importlim": 0.0, "charge_max": 0.0,
+                    "discharge_max": 5000.0, "keep_active": True}},
+        lifecycle=OwnershipLifecycle.OWNED, owner=PRICE_OWNER,
+    )
+
+    async def refused(m_id):
+        return SimpleNamespace(
+            status=SchedulerTransactionStatus.BLOCKED, reason="safety_blocked",
+            blocked_reasons=("protected_service_active", "operation_impact_unknown"),
+        )
+
+    async def safe():
+        return True
+
+    mutations.delete = refused
+    controller = PriceOptimizationController(instance)  # type: ignore[arg-type]
+    controller._mutation_context_safe = safe  # type: ignore[method-assign]
+    controller.current_service = 123
+
+    for _ in range(2):
+        assert await controller._reconcile(()) is False
+
+    assert controller.status == "waiting_for_priority"
+    assert controller.reason == "price_delete_waits_for_idle"
+    assert len([m for m in logged if m.startswith("Waiting to remove")]) == 1
+    # Any other safety reason still blocks.
+    async def other(m_id):
+        return SimpleNamespace(
+            status=SchedulerTransactionStatus.BLOCKED, reason="safety_blocked",
+            blocked_reasons=("scheduler_visibility_stale",),
+        )
+
+    mutations.delete = other
+    assert await controller._reconcile(()) is False
+    assert controller.status == "blocked"

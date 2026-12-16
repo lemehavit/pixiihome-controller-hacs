@@ -16,6 +16,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from .activity import clock, log_activity
 from .activity import span as time_span
 from .aps_priority import retire_recharged_context
+from .const import FCR_OVERRIDE_STATE
 from .control.price_optimization import (
     CONF_PRICE_OPTIMIZATION,
     ExternalWindow,
@@ -56,6 +57,10 @@ _SERVICE_TYPE = {
     "targetsoc": 107,
     "fcrd_down": 123,
 }
+# After the aggregator takes back FCR-D Down time we took (14 Dec 2026: new
+# FCR-D Down schedules every hour from hh:05, over our planned sale), FCR-D
+# Down is not taken again for this long.
+_FCR_RECLAIM_PAUSE = timedelta(days=7)
 # Gateway list entries shorter than this are not worth keeping: a trimmed
 # aggregator window this short is deleted instead.
 _MIN_TRIMMED_WINDOW = timedelta(minutes=15)
@@ -64,6 +69,13 @@ _MIN_TRIMMED_WINDOW = timedelta(minutes=15)
 _CHAIN_MARGIN_MINUTES = 5
 # Wait before the read-only check of a removal the Gateway did not confirm.
 _POST_CHECK_DELAY_SECONDS = 20
+# Safety checks that only say another service runs on the battery right now.
+# A removal they stop waits for idle instead of blocking price optimization
+# (13-14 Dec 2026: 16 h "blocked" while the aggregator's FCR-D Down ran).
+_ACTIVE_SERVICE_REASONS = frozenset({
+    "protected_service_active", "operation_impact_unknown",
+    "active_service_impact_unproven",
+})
 _EXTERNAL_HOLD_REASONS = frozenset({
     "price_external_schedule_energy_unknown", "price_external_service_running",
 })
@@ -110,6 +122,16 @@ class PriceOptimizationController:
         self.external_conflict_count = 0
         # (sch_index, start_epoch) of aggregator schedules this controller deleted.
         self.deleted_external: set[tuple[int, int]] = set()
+        # (sch_index, old start_epoch) -> (new start, new end) of aggregator
+        # FCR-D Down windows this controller shortened, for the activity log.
+        self.trimmed_external: dict[tuple[int, int], tuple[int, int]] = {}
+        # FCR-D Down time taken from the aggregator: (sch_index, original
+        # start, taken start, taken end) epochs, kept until the taken time ends.
+        self._fcr_taken: list[tuple[int, int, int, int]] = []
+        # Until when FCR-D Down is not taken again, after the aggregator took
+        # back time we had taken. Both are kept in the control journal.
+        self.fcr_override_paused_until: datetime | None = None
+        self._fcr_state_loaded = False
         self.create_count = 0
         self.delete_count = 0
         # Plan figures of the schedules this controller created, by schedule
@@ -153,6 +175,7 @@ class PriceOptimizationController:
         self._reported_block: tuple[str, ...] = ()
         # Busy period (service, known end) a deferred create was logged for.
         self._create_wait_logged: tuple[int | None, datetime | None] | None = None
+        self._delete_wait_logged: tuple[int | None, datetime | None, int] | None = None
         self._low_soc_info_logged = False
         self.external_target_adjust_count = 0
         self.external_target_delete_count = 0
@@ -466,6 +489,11 @@ class PriceOptimizationController:
             "aps_recharge_reason": self.aps_recharge_reason,
             "override_min_price_difference_sek_per_kwh": self._override_threshold(),
             "override_status": self.override_status,
+            "fcr_override_paused_until": (
+                self.fcr_override_paused_until.isoformat()
+                if self._fcr_paused() and self.fcr_override_paused_until is not None
+                else None
+            ),
             "override_price_difference_sek_per_kwh": (
                 None if self.override_price_difference is None
                 else round(self.override_price_difference, 3)
@@ -1050,6 +1078,8 @@ class PriceOptimizationController:
         if self.current_service is None:
             self._publish("waiting_for_priority", "running_service_unavailable")
             return
+        if self.current_service == _SERVICE_TYPE["fcrd_down"]:
+            await self._note_fcr_reclaim(running=True)
         if not await self._priority_allows_mutation():
             self._publish("waiting_for_priority", "non_idle_service_active")
             return
@@ -1753,6 +1783,7 @@ class PriceOptimizationController:
             if record.owner != PRICE_OWNER
         ]
         schedules = self._inventory()
+        await self._note_fcr_reclaim(schedules)
         now = int(datetime.now(UTC).timestamp())
         battery = self.runtime.battery
         gateway = self.runtime.gateway_scheduler
@@ -1852,6 +1883,11 @@ class PriceOptimizationController:
             )
         for stale in set(self._target_cache) - keys:
             del self._target_cache[stale]
+        # FCR-D Down time the aggregator took back but has not listed for
+        # every hour yet: planned around like the listed FCR-D Down.
+        for window in self._reclaimed_fcr_windows(windows):
+            windows.append(window)
+            meta.append(None)
         self._external_windows = tuple(windows)
         self._external_meta = tuple(meta)  # type: ignore[assignment]
         unknown_from = min((window.start for window in windows if not window.known), default=None)
@@ -1877,7 +1913,12 @@ class PriceOptimizationController:
         self.aps_recharge_reason = None
         self.override_price_difference = None
         self.override_note = ""
-        self.override_status = "off" if self._override_threshold() <= 0 else "not_needed"
+        paused = self._fcr_paused()
+        self.override_status = (
+            "off" if self._override_threshold() <= 0
+            else "paused_aggregator_took_back" if paused
+            else "not_needed"
+        )
         lead = datetime.now(UTC) + timedelta(minutes=self.config.minimum_lead_minutes)
         self.aps_targets_within_lead_time = sum(
             meta is not None and meta[1] is not None and window.start <= lead
@@ -1892,7 +1933,7 @@ class PriceOptimizationController:
         # when you have set a minimum net profit to override the aggregator.
         fcr = [
             meta is not None and window.neutral and window.start > lead
-            and self._override_threshold() > 0
+            and self._override_threshold() > 0 and not paused
             and _target_key(meta[0]) not in self._refused_targets
             for window, meta in zip(self._external_windows, self._external_meta, strict=True)
         ]
@@ -1963,6 +2004,127 @@ class PriceOptimizationController:
             held = refill_windows
         held, first = self._gate_override(series, limits, held, first)
         return self._with_aps_targets(series, limits, held, eligible, first)
+
+    def _fcr_paused(self) -> bool:
+        """True while FCR-D Down is not taken because the aggregator took it back."""
+        self._load_fcr_state()
+        until = self.fcr_override_paused_until
+        return until is not None and datetime.now(UTC) < until
+
+    def _load_fcr_state(self) -> None:
+        if self._fcr_state_loaded:
+            return
+        self._fcr_state_loaded = True
+        journal = getattr(self.runtime, "control_journal", None)
+        state = getattr(journal, "controller_state", None)
+        saved = state.get(FCR_OVERRIDE_STATE) if isinstance(state, Mapping) else None
+        if not isinstance(saved, Mapping):
+            return
+        now = datetime.now(UTC).timestamp()
+        until = saved.get("paused_until")
+        if isinstance(until, int | float) and not isinstance(until, bool) and until > now:
+            self.fcr_override_paused_until = datetime.fromtimestamp(until, UTC)
+        taken = saved.get("taken")
+        for row in taken if isinstance(taken, list) else ():
+            if (
+                isinstance(row, list | tuple) and len(row) == 4
+                and all(type(part) is int for part in row) and row[3] > now
+                and tuple(row) not in self._fcr_taken
+            ):
+                self._fcr_taken.append((row[0], row[1], row[2], row[3]))
+
+    async def _save_fcr_state(self) -> None:
+        now = datetime.now(UTC).timestamp()
+        self._fcr_taken = [row for row in self._fcr_taken if row[3] > now]
+        until = self.fcr_override_paused_until
+        save: Any = getattr(self.runtime, "async_save_aps_state", None)
+        if save is None:
+            return
+        try:
+            await save(FCR_OVERRIDE_STATE, {
+                "taken": [list(row) for row in self._fcr_taken],
+                "paused_until": until.timestamp() if until is not None else None,
+            })
+        except Exception as error:  # noqa: BLE001 - kept in memory; only a restart forgets it
+            _LOGGER.warning("Could not save the FCR-D Down override state: %s", error)
+
+    async def _note_fcr_reclaim(self, schedules: Iterable[Any] = (), *,
+                                running: bool = False) -> None:
+        """Stop taking FCR-D Down once the aggregator takes our time back.
+
+        14 Dec 2026: price optimization shortened the aggregator's FCR-D Down
+        15:00-00:00 to 19:30-00:00 for a sale at 5.5-5.9 kr/kWh. From 15:05
+        the aggregator posted new FCR-D Down schedules every hour (listed
+        about 3 min after they started) over our schedules, so only 5 minutes
+        of the sale ran. Seen as a new aggregator FCR-D Down schedule in, or
+        FCR-D Down running during, time we took. Then the taken time counts as
+        FCR-D Down again and no FCR-D Down is taken for 7 days.
+        """
+        self._load_fcr_state()
+        now = datetime.now(UTC)
+        epoch = int(now.timestamp())
+        live = [row for row in self._fcr_taken if row[3] > epoch]
+        if not live or self._fcr_paused():
+            return
+        own = self._price_records()
+        listed = list(schedules)
+        hit: tuple[int, int] | None = None
+        if running:
+            hit = next(((row[2], row[3]) for row in live if row[2] <= epoch < row[3]), None)
+        for schedule in listed:
+            if hit is not None:
+                break
+            if (
+                schedule.service_type != _SERVICE_TYPE["fcrd_down"]
+                or not schedule.enabled
+                or any(_record_matches_schedule(r, schedule, listed) for r in own)
+            ):
+                continue
+            hit = next(
+                (
+                    (max(row[2], schedule.start_epoch), min(row[3], schedule.end_epoch))
+                    for row in live
+                    if schedule.start_epoch < row[3] and row[2] < schedule.end_epoch
+                    and not (schedule.sch_index == row[0] and schedule.start_epoch == row[1])
+                ),
+                None,
+            )
+        if hit is None:
+            return
+        self.fcr_override_paused_until = now + _FCR_RECLAIM_PAUSE
+        await self._save_fcr_state()
+        until = self.fcr_override_paused_until.astimezone()
+        when = time_span(datetime.fromtimestamp(hit[0], UTC), datetime.fromtimestamp(hit[1], UTC))
+        log_activity(
+            self.runtime, PRICE_STATUS,
+            f"The aggregator took back FCR-D Down {when}: FCR-D Down is not taken "
+            f"again until {until:%Y-%m-%d %H:%M}",
+            "Who: the aggregator, after price optimization had shortened its FCR-D Down "
+            "window. Why: it put FCR-D Down back in the time the price plan had taken "
+            "(14 Dec 2026 it posted new FCR-D Down every hour from hh:05, so only 5 "
+            "minutes of a planned sale ran). Taking FCR-D Down then loses the planned "
+            "discharge, so the taken time counts as FCR-D Down again, the plan is made "
+            "around it, and FCR-D Down is planned around as if Minimum net profit to "
+            f"override the aggregator were 0 for {_FCR_RECLAIM_PAUSE.days} days. Target "
+            "SOC windows are handled as before.",
+        )
+        self.request_refresh()
+
+    def _reclaimed_fcr_windows(self, listed: list[ExternalWindow]) -> list[ExternalWindow]:
+        """Taken FCR-D Down time not yet listed again, as blocked neutral windows."""
+        if not self._fcr_paused():
+            return []
+        now = datetime.now(UTC)
+        result: list[ExternalWindow] = []
+        for _index, _orig, start_epoch, end_epoch in self._fcr_taken:
+            start = max(now, datetime.fromtimestamp(start_epoch, UTC))
+            end = datetime.fromtimestamp(end_epoch, UTC)
+            if end <= start or any(
+                w.neutral and w.start <= start and end <= w.end for w in listed
+            ):
+                continue
+            result.append(ExternalWindow(start, end, None, neutral=True))
+        return result
 
     def _override_threshold(self) -> float:
         """Minimum net profit (kr/kWh) to override the aggregator; 0 = off."""
@@ -2563,6 +2725,7 @@ class PriceOptimizationController:
         it back causes no refill. Nothing left worth keeping: deleted.
         Returns ``done``, ``refused`` or ``recovery_required``.
         """
+        self._load_fcr_state()
         gateway = self.runtime.gateway_scheduler
         trim: Any = getattr(gateway, "trim_external_schedule", None)
         key = _target_key(schedule)
@@ -2606,6 +2769,16 @@ class PriceOptimizationController:
             "aggregator causes no expensive refill; later aggregator Target SOC "
             "refills are planned as usual."
         )
+        if status in {"trimmed", "deleted"}:
+            self._fcr_taken.append((
+                schedule.sch_index, schedule.start_epoch,
+                int(lost[0].timestamp()), int(lost[1].timestamp()),
+            ))
+            if status == "trimmed":
+                self.trimmed_external[(schedule.sch_index, schedule.start_epoch)] = (
+                    int(new_start.timestamp()), int(new_end.timestamp())
+                )
+            await self._save_fcr_state()
         if status == "trimmed":
             self.external_target_adjust_count += 1
             log_activity(self.runtime, PRICE_STATUS,
@@ -2656,6 +2829,23 @@ class PriceOptimizationController:
             "The schedule is written as soon as the battery is idle, if it then "
             f"still starts at least {lead} min later; otherwise the plan moves the "
             "energy to later intervals.",
+        )
+
+    def _log_delete_wait(self, record: SchedulerOwnershipRecord) -> None:
+        """Say once per busy period that a removal waits for idle."""
+        period = (self.current_service, self.busy_until, record.m_id)
+        if period == self._delete_wait_logged:
+            return
+        self._delete_wait_logged = period
+        until = f" (ends {clock(self.busy_until)})" if self.busy_until is not None else ""
+        log_activity(
+            self.runtime, PRICE_STATUS,
+            f"Waiting to remove {_describe(record)} (no longer in the plan): "
+            f"{service_type_label(self.current_service)} is running{until}",
+            "Who: price optimization. Why: the safety policy allows no change to the "
+            "schedule list while this service runs on the battery, so nothing was sent. "
+            "The schedule is removed as soon as the battery is idle, if it has not "
+            "started by then; planning goes on meanwhile.",
         )
 
     def _report_blocked(self, what: str, result: Any) -> None:
@@ -2785,6 +2975,14 @@ class PriceOptimizationController:
                                  "and this interval is no longer profitable or needed. "
                                  "Price writes pause until a read-only check shows "
                                  "whether it is gone; it is never sent again.")
+                if (
+                    result.blocked_reasons
+                    and set(result.blocked_reasons) <= _ACTIVE_SERVICE_REASONS
+                    and self.current_service not in (0, 105)
+                ):
+                    self._log_delete_wait(record)
+                    self._publish("waiting_for_priority", "price_delete_waits_for_idle")
+                    return False
                 self._report_blocked(f"remove {_describe(record)}", result)
                 self._publish("blocked", f"price_delete_{result.reason}")
                 return False

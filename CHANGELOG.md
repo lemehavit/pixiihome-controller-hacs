@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.5.43 — 2026-12-16
+
+- Prisoptimeringen slutar ta aggregatorns FCR-D Down när aggregatorn tar
+  tillbaka tiden. Den 14 december kortades FCR-D Down 15–24 till 19:30–24 för
+  en försäljning på 5,5–5,9 kr/kWh, men aggregatorn lade in nya FCR-D
+  Down-scheman varje timme från hh:05 över våra, så bara fem minuter såldes.
+  Nu märks det (ett nytt FCR-D Down-schema i den tid vi tog, eller FCR-D Down
+  som körs där), tiden räknas som FCR-D Down igen så att planen läggs runt
+  den, och FCR-D Down tas inte igen på 7 dagar. Loggas med orsak; attributet
+  `fcr_override_paused_until` och `override_status`
+  `paused_aggregator_took_back` visar läget. Sparas över omstart.
+- En borttagning av ett eget gammalt schema som säkerhetskontrollen stoppar
+  bara för att en annan tjänst körs (till exempel FCR-D Down) väntar nu tills
+  batteriet är ledigt, med status *Ett gammalt schema tas bort när batteriets
+  pågående tjänst är klar*. 13–14 december stod prisoptimeringen i stället
+  som blockerad i 16 timmar.
+- Aktivitetsloggen säger att prisoptimeringen kortade ett FCR-D Down-schema,
+  i stället för att logga ett nytt schema och ett som tagits bort "utanför
+  integrationen".
+- Värmestyrningen väljer fjärrvärmens schema bara efter vad som är billigast.
+  Kyla ute tvingar inte längre Standard: natten 14–15 december gick elementen
+  på Standard bredvid den billigare värmepumpen. Skydden för lägsta
+  innetemperatur och pumpens köldgräns ligger kvar. Inställningen heter nu
+  *Pumpens kalla nivå under utetemp* och styr bara när pumpen använder sina
+  kalla börvärden (morgon 25, dag 24, natt 19 °C).
+
 ## 0.5.42 — 2026-12-14
 
 - Värmestyrningen ger Netatmo 5 minuter att visa ett nytt schema. Netatmo
