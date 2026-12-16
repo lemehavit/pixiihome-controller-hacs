@@ -123,15 +123,31 @@ def test_mild_and_cheap_gives_svalt_and_default_temperatures() -> None:
     assert early.ac.temperature == 18  # mild schedule has no morning boost
 
 
-def test_cold_gives_standard_with_morning_boost() -> None:
+def test_cold_and_cheap_pump_keeps_svalt_and_raises_the_pump() -> None:
     settings = HeatingSettings()
     cold = dict(outdoor=-3.0, prices=[0.5] * 16)
-    assert decide(CONFIG, settings, inputs(**cold)).schedule == "Standard"
-    assert decide(CONFIG, settings, inputs(**cold)).ac.temperature == 24
+    day = decide(CONFIG, settings, inputs(**cold))
+    assert day.schedule == "Svalt" and day.ac.temperature == 24
+    assert "kall nivå (ute under 0 °C)" in day.ac_reason
     morning = decide(CONFIG, settings, inputs(NOW.replace(hour=6, minute=15), **cold))
     assert morning.ac.temperature == 25
     night = decide(CONFIG, settings, inputs(NOW.replace(hour=23), **cold))
     assert night.ac.temperature == 19
+
+
+def test_below_zero_the_radiators_follow_the_price_only() -> None:
+    settings = HeatingSettings()
+    # Night 14-15 Dec: about 0 to -2 °C and cheap electricity. The pump is the
+    # cheaper heat, so the radiators stay on Svalt instead of being forced to Standard.
+    night = decide(CONFIG, settings, inputs(NOW.replace(hour=23), outdoor=-2.0,
+                                            prices=[1.0] * 16))
+    assert night.pump_cheaper and night.schedule == "Svalt"
+    assert night.ac.mode == "heat" and night.ac.temperature == 19
+    # The same cold night with expensive electricity: district heating takes over.
+    dear = decide(CONFIG, settings, inputs(NOW.replace(hour=23), outdoor=-2.0,
+                                           prices=[5.0] * 16))
+    assert dear.schedule == "Standard" and dear.ac.mode == "off"
+    assert "fjärrvärmen är billigast" in dear.schedule_reason
 
 
 def test_expensive_electricity_turns_the_pump_off_and_radiators_take_over() -> None:

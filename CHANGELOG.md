@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.43 — 2026-12-16
+
+- Värmestyrningen väljer fjärrvärmens schema bara efter priset. Tidigare
+  tvingades schemat till Standard under 0 °C ute även när värmepumpen var
+  billigast, så natten 14–15 december gick både pumpen och elementen. Nu står
+  elementen på Svalt så länge pumpen ger billigast värme och går till Standard
+  när fjärrvärmen är billigast större delen av de närmaste timmarna. Bara
+  lägsta innetemperatur (19,5 °C) och pumpens kapacitetsgräns (−15 °C) tvingar
+  fortfarande Standard.
+- Inställningen *Standardschema under utetemp* heter nu *Pumpens Standardnivå
+  under utetemp* (samma värde, 0 °C). Under den gränsen använder pumpen
+  Standard-börvärdena (morgon 25, dag 24, natt 19 °C) när den är billigast,
+  så den tar mer av värmen.
+
 ## 0.5.42 — 2026-12-14
 
 - Värmestyrningen ger Netatmo 5 minuter att visa ett nytt schema. Netatmo

@@ -399,11 +399,6 @@ def decide(
             f"ute {_temp(inputs.outdoor_c)} °C, under pumpens gräns "
             f"{_temp(settings.pump_min_outdoor_c)} °C"
         )
-    elif inputs.outdoor_c < settings.cold_outdoor_c:
-        schedule = config.schedule_cold
-        schedule_reason = (
-            f"ute {_temp(inputs.outdoor_c)} °C, under {_temp(settings.cold_outdoor_c)} °C"
-        )
     elif district_share >= SCHEDULE_DISTRICT_SHARE:
         schedule = config.schedule_cold
         schedule_reason = (
@@ -431,11 +426,10 @@ def decide(
     elif not pump_cheaper:
         ac, ac_reason = AcCommand("off"), f"fjärrvärmen billigast: {cost_text}"
     else:
-        # The higher (Standard) setpoints follow cold weather or a cold house, not a
-        # schedule change made only because district heating is cheaper soon.
-        cold = schedule == config.schedule_cold and (
-            guard or inputs.outdoor_c < settings.cold_outdoor_c
-        )
+        # The radiators follow the price only. When it is cold outdoors or indoors
+        # and the pump is the cheaper source, the pump uses the higher (Standard)
+        # setpoints so it carries more of the heat.
+        cold = guard or inputs.outdoor_c < settings.cold_outdoor_c
         hour = now.hour + now.minute / 60
         first = settings.morning_hour if cold else settings.day_hour
         if hour >= settings.night_hour or hour < first:
@@ -447,7 +441,9 @@ def decide(
             target, period = (settings.ac_day_cold_c if cold else settings.ac_day_mild_c), "dag"
         ac_reason = (
             f"pumpen billigast: {cost_text}; {period}, "
-            f"{'kall' if cold else 'mild'} nivå, schema {schedule}"
+            f"{'kall' if cold else 'mild'} nivå"
+            f"{f' (ute under {_temp(settings.cold_outdoor_c)} °C)' if cold and not guard else ''}"
+            f", schema {schedule}"
         )
         if settings.preheat_enabled and settings.preheat_c > 0 and (
             indoor is None or indoor < settings.preheat_max_indoor_c

@@ -659,7 +659,7 @@
         "name": "Night starts (hour)"
       },
       "heating_cold_outdoor_c": {
-        "name": "Cold schedule below outdoor"
+        "name": "Heat pump cold level below outdoor"
       },
       "heating_pump_min_outdoor_c": {
         "name": "Heat pump capacity limit outdoor"

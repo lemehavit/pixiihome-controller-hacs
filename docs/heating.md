@@ -9,7 +9,7 @@ Nothing here talks to the Pixii Gateway.
 | Part | What it does | How |
 | --- | --- | --- |
 | Heat pump | Heats at the setpoint for the time of day while it is the cheaper source, otherwise off | `climate.set_temperature` (`hvac_mode: heat`), `climate.turn_off` |
-| District heating schedule | Mild schedule (radiators lower) while the heat pump is cheaper, cold schedule when it is cold or district heating is cheaper for most of the next 3 hours | `select.select_option` |
+| District heating schedule | Mild schedule (radiators lower) while the heat pump is cheaper, cold schedule when the house is below the lowest indoor temperature or district heating is cheaper for most of the next 3 hours | `select.select_option` |
 | Preheating (optional) | Raises the heat pump 1 °C before an expensive spell | setpoint + *Preheat degrees* |
 | Battery electricity (optional) | During a planned price-optimization discharge, values electricity at that discharge's charge price | price used in the comparison |
 | Load balancing (optional) | Does not start the heat pump with less than 7 A left to the main fuse; turns it off for 15 min if a phase goes over | `climate.turn_off` |
@@ -60,9 +60,9 @@ The defaults copy the automations this was built from:
 
 | Setting | Default |
 | --- | --- |
-| Cold schedule below outdoor | 0 °C (`Standard`), mild (`Svalt`) above |
+| Heat pump cold level below outdoor | 0 °C: the pump uses the cold setpoints below it |
 | Heat pump, mild schedule | day 22 °C from 07:00, night 18 °C from 21:00 |
-| Heat pump, cold schedule | morning 25 °C from 06:00, day 24 °C from 07:00, night 19 °C from 21:00 |
+| Heat pump, cold level | morning 25 °C from 06:00, day 24 °C from 07:00, night 19 °C from 21:00 |
 | Heat pump heating off / on | above 12 °C / below 10 °C outdoor |
 | Summer (1 April – 30 September) | `No Heating` above 25 °C indoor, back below 20 °C |
 | Lowest indoor temperature | 19.5 °C: always the cold schedule |
@@ -71,9 +71,13 @@ The defaults copy the automations this was built from:
 | Minimum time between schedule changes | 120 min |
 | Pause after a manual change | 3 h |
 
-The cold setpoints are used when it is cold outdoors or indoors; a change to
-the cold schedule only because district heating is cheaper soon keeps the
-mild setpoints. A heat pump in cooling, dry or fan mode is never touched.
+The radiator schedule follows the price only: `Svalt` while the heat pump is
+the cheaper heat, `Standard` when district heating is cheaper for most of the
+coming hours. The outdoor temperature does not force `Standard`; only the
+lowest indoor temperature and the heat pump's capacity limit do. When it is
+below *Heat pump cold level below outdoor* (or the house is below the lowest
+indoor temperature) and the pump is the cheaper source, the pump uses the cold
+setpoints, so it carries more of the heat. A heat pump in cooling, dry or fan mode is never touched.
 
 ## Configure
 
