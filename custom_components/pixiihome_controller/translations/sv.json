@@ -573,7 +573,7 @@
         "name": "Natt börjar (timme)"
       },
       "heating_cold_outdoor_c": {
-        "name": "Standardschema under utetemp"
+        "name": "Pumpens kalla nivå under utetemp"
       },
       "heating_pump_min_outdoor_c": {
         "name": "Pumpens kapacitetsgräns ute"

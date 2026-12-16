@@ -459,8 +459,15 @@ class BatteryActivityTracker:
         previous, self._external = self._external, current
         if previous is None:
             return
+        controller = getattr(self.runtime, "price_optimization_controller", None)
+        deleted = getattr(controller, "deleted_external", set())
+        trimmed = getattr(controller, "trimmed_external", {})
+        # Remainders of aggregator windows price optimization shortened: the
+        # Gateway lists them as a changed schedule (14 Dec 2026 it was logged
+        # as a new schedule plus one removed "outside this integration").
+        remainders = {(index, new[0]) for (index, _old), new in trimmed.items()}
         for key, (text, _end) in current.items():
-            if key not in previous:
+            if key not in previous and (key[0], key[1]) not in remainders:
                 self._log(
                     now, f"New external schedule in the Gateway: {text}",
                     "Who: created outside this integration (for example by the aggregator, "
@@ -468,10 +475,19 @@ class BatteryActivityTracker:
                     "was found in the Gateway's schedule list and will run at that time "
                     "unless it is removed. This integration never changes it.",
                 )
-        controller = getattr(self.runtime, "price_optimization_controller", None)
-        deleted = getattr(controller, "deleted_external", set())
         for key, (text, end) in previous.items():
             if key not in current and end > epoch:
+                if (key[0], key[1]) in trimmed:
+                    new_start, new_end = trimmed[(key[0], key[1])]
+                    self._log(
+                        now, "Aggregator schedule shortened by price optimization: "
+                        f"{text}, now {_epoch_span(new_start, new_end)}",
+                        "Who: price optimization, with Allow changing aggregator schedules "
+                        "on and a Minimum net profit to override the aggregator set. Why: "
+                        "its plan uses part of this time and earns at least your limit; "
+                        "see the price optimization entry at the same time.",
+                    )
+                    continue
                 if (key[0], key[1]) in deleted:
                     self._log(
                         now, f"Aggregator schedule removed by price optimization: {text}",

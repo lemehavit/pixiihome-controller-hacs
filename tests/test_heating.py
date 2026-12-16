@@ -123,15 +123,22 @@ def test_mild_and_cheap_gives_svalt_and_default_temperatures() -> None:
     assert early.ac.temperature == 18  # mild schedule has no morning boost
 
 
-def test_cold_gives_standard_with_morning_boost() -> None:
+def test_cold_but_pump_cheapest_keeps_svalt_with_cold_setpoints() -> None:
+    """16 Dec 2026: the radiator schedule follows price only, not the weather."""
     settings = HeatingSettings()
     cold = dict(outdoor=-3.0, prices=[0.5] * 16)
-    assert decide(CONFIG, settings, inputs(**cold)).schedule == "Standard"
+    assert decide(CONFIG, settings, inputs(**cold)).schedule == "Svalt"
     assert decide(CONFIG, settings, inputs(**cold)).ac.temperature == 24
     morning = decide(CONFIG, settings, inputs(NOW.replace(hour=6, minute=15), **cold))
     assert morning.ac.temperature == 25
     night = decide(CONFIG, settings, inputs(NOW.replace(hour=23), **cold))
     assert night.ac.temperature == 19
+
+
+def test_cold_and_district_heating_cheapest_gives_standard() -> None:
+    decision = decide(CONFIG, HeatingSettings(), inputs(outdoor=-9.5, prices=[3.7] * 16))
+    assert decision.schedule == "Standard" and decision.ac.mode == "off"
+    assert "fjärrvärmen är billigast" in decision.schedule_reason
 
 
 def test_expensive_electricity_turns_the_pump_off_and_radiators_take_over() -> None:
