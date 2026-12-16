@@ -906,14 +906,28 @@ class PriceOptimizationController:
         if begin <= snapshot.evaluated_at_epoch:
             return False
         own_type = _SERVICE_TYPE.get(record.service)
-        return not any(
-            schedule.start_epoch == begin
-            and not _provably_other_service(schedule, own_type)
-            or schedule.service_type == own_type
-            and schedule.start_epoch < end
-            and begin < schedule.start_epoch + (schedule.duration_seconds or 0)
-            for schedule in snapshot.schedules
-        )
+
+        def maybe_ours(schedule: Any) -> bool:
+            if schedule.start_epoch == begin:
+                return not _provably_other_service(schedule, own_type)
+            if schedule.service_type != own_type:
+                return False
+            length = schedule.duration_seconds or 0
+            if not (schedule.start_epoch < end and begin < schedule.start_epoch + length):
+                return False
+            # An overlapping schedule of the same service counts as possibly
+            # ours unless start, end and length all differ: the Gateway never
+            # moves and resizes one of our one-shots. 16 Dec 2026 the
+            # aggregator's own Fixed Peak Shaving 15:00-22:00 kept our removed
+            # 14:30-20:30 discharge "unconfirmed" and control off for a day.
+            return (
+                schedule.completeness is not ScheduleCompleteness.COMPLETE
+                or schedule.consistency is not ScheduleConsistency.CONSISTENT
+                or length == duration
+                or schedule.start_epoch + length == end
+            )
+
+        return not any(maybe_ours(schedule) for schedule in snapshot.schedules)
 
     async def _tick_locked(self) -> None:
         # Read-only, so it also runs while the switches are off: after a
