@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.44 — 2026-12-16
+
+- Efterkontrollen av en obekräftad borttagning låter sig inte längre luras
+  av aggregatorns egna scheman med samma tjänst. Den 16 december togs vår
+  urladdning 17/12 14:30–20:30 bort, men Gatewayn bekräftade det inte, och
+  aggregatorns Fixed Peak Shaving 15:00–22:00 räknades som "kanske vårt
+  schema". Därför gick borttagningen inte att bekräfta, och efter omstarten
+  stod styrningen avstängd tills urladdningens tid skulle ha gått ut. Nu
+  räknas ett överlappande schema med samma tjänst som möjligen vårt bara om
+  det har samma start, slut eller längd, eller inte är fullständigt läst.
+
 ## 0.5.43 — 2026-12-16
 
 - Prisoptimeringen slutar ta aggregatorns FCR-D Down när aggregatorn tar

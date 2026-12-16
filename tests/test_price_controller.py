@@ -3280,3 +3280,49 @@ async def test_a_removal_refused_while_another_service_runs_waits(monkeypatch):
     mutations.delete = other
     assert await controller._reconcile(()) is False
     assert controller.status == "blocked"
+
+
+@pytest.mark.parametrize(
+    ("other_start_min", "other_minutes", "absent"),
+    [
+        # 16 Dec 2026: the aggregator's Fixed Peak Shaving 15:00-22:00 over our
+        # removed 14:30-20:30 discharge kept the removal unconfirmed for a day.
+        (30, 420, True),
+        (0, 300, False),     # same start: may be ours
+        (90, 360, False),    # same length: may be ours
+        (-60, 420, False),   # same end: may be ours
+        (480, 60, True),     # no overlap
+    ],
+)
+def test_aggregator_peak_shaving_overlap_does_not_hide_a_removal(
+    other_start_min, other_minutes, absent,
+):
+    from dataclasses import replace
+
+    from custom_components.pixiihome_controller.scheduler.ownership import (
+        OwnershipLifecycle,
+        SchedulerOwnershipRecord,
+    )
+
+    instance, _ = runtime()
+    now = datetime.now(UTC).replace(microsecond=0)
+    start = now + timedelta(hours=20)
+    record = SchedulerOwnershipRecord(
+        "entry", "gateway", 1000000000178, "peakshaving",
+        {"starttime": start.isoformat(), "duration": 6 * 3600, "values": {}},
+        lifecycle=OwnershipLifecycle.CONFLICTED, owner=PRICE_OWNER,
+    )
+    aggregator = replace(
+        external_schedule(start + timedelta(minutes=other_start_min),
+                          duration=other_minutes * 60),
+        service_type=104, sch_index=5225,
+    )
+    instance.scheduler_coordinator = SimpleNamespace(last_good_snapshot=SimpleNamespace(
+        data_status="current", evaluated_at_epoch=int(now.timestamp()),
+        window_start_epoch=int((now - timedelta(days=1)).timestamp()),
+        window_end_epoch=int((now + timedelta(days=7)).timestamp()),
+        schedules=(aggregator,),
+    ))
+    controller = PriceOptimizationController(instance)  # type: ignore[arg-type]
+
+    assert controller._absent_from_inventory(record, now - timedelta(minutes=5)) is absent
